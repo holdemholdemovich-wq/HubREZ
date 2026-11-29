@@ -1134,9 +1134,7 @@ end
 
 ---------------------------------------------------------------- Страницы
 local mainPage = newPage("Main")
-local debugPage = newPage("Debug")
 newTab("Main", "Main")
-newTab("Debug", "Debug")
 
 -- плавающая плашка с подсказкой: только слово. Тап — другое слово, ▶ — напечатать, тянуть — переместить
 local hudFrame = new("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 64), Size = UDim2.fromOffset(200, 44),
@@ -1177,32 +1175,13 @@ local function setHud(text, kind)
 	if was then TweenService:Create(hudFrame, TI, { Size = UDim2.fromOffset(total, 44) }):Play() else hudFrame.Size = UDim2.fromOffset(total, 44) end
 end
 
--- MAIN: подсказки и память слов
+-- MAIN
 section(mainPage, "MAIN")
 newToggle(mainPage, "Подсказка", "Одно слово на твоём ходу: тап — другое, ▶ — напечатать", "Hints", function(on)
 	hintShown = nil
 	if not on then hudFrame.Visible = false end
 end)
 onHint = function(text, kind) setHud(text, kind) end
-
-local memCard = card(mainPage, 62)
-local memLabel = label(memCard, "В памяти слов: 0", 13, C.txt, true)
-memLabel.Position, memLabel.Size = UDim2.fromOffset(14, 8), UDim2.new(1, -28, 0, 20)
-local memReset = label(memCard, "Последний сброс: ещё не сбрасывалась", 11, C.mut, false)
-memReset.Position, memReset.Size = UDim2.fromOffset(14, 32), UDim2.new(1, -28, 0, 22)
-memReset.TextWrapped = true
-local memStroke = memCard:FindFirstChildOfClass("UIStroke")
-onReset = function(text)
-	memReset.Text = "Последний сброс: " .. text
-	memReset.TextColor3 = C.green
-	memLabel.TextColor3 = C.green
-	if memStroke then memStroke.Color = C.green end
-	task.delay(1.6, function()
-		memReset.TextColor3 = C.mut
-		memLabel.TextColor3 = C.txt
-		if memStroke then TweenService:Create(memStroke, TI, { Color = C.line }):Play() end
-	end)
-end
 
 -- AUTO-WIN
 section(mainPage, "AUTO-WIN")
@@ -1226,120 +1205,10 @@ end
 newSlider(mainPage, "Скорость нажатий (пауза)", "Delay", 20, 600, " мс")
 newSlider(mainPage, "Пауза перед ответом", "ThinkTime", 0, 4000, " мс")
 newToggle(mainPage, "Живые паузы", "Небольшой случайный разброс времени", "Humanize")
-newToggle(mainPage, "Следить за словами", "Запоминать слова противника", "WatchWorld")
-section(mainPage, "СОСТОЯНИЕ")
-local scoreCard = card(mainPage, 50)
-local scoreLabel = label(scoreCard, "", 12, C.txt, true)
-scoreLabel.Position, scoreLabel.Size = UDim2.fromOffset(14, 4), UDim2.new(1, -28, 1, -8)
-scoreLabel.TextWrapped = true
-local kbCard = card(mainPage, 50)
-local kbLabel = label(kbCard, "Клавиатура: ищу…", 12, C.mut, false)
-kbLabel.Position, kbLabel.Size = UDim2.fromOffset(14, 4), UDim2.new(1, -28, 1, -8)
-kbLabel.TextWrapped = true
-local stCard = card(mainPage, 50)
-local stLabel = label(stCard, "Словарь: загрузка…", 12, C.mut, false)
-stLabel.Position, stLabel.Size = UDim2.fromOffset(14, 4), UDim2.new(1, -28, 1, -8)
-stLabel.TextWrapped = true
-status = function(text, color)
-	stLabel.Text = text
-	stLabel.TextColor3 = color or C.mut
-end
-onScan = function(s, kb)
-	memLabel.Text = string.format("В памяти слов: %d  (слов противника: %d)", usedN, seenCount)
-	scoreLabel.Text = string.format("Засчитано: %d  ·  отказов: %d  ·  выучено лишних слов: %d", stats.ok, stats.fail, permBadN)
-	if s.picker then
-		kbLabel.Text = "Окно выбора стартовой буквы: " .. #s.picker .. " кнопок"
-		kbLabel.TextColor3 = C.gold
-	elseif kb then
-		kbLabel.Text = string.format("Клавиатура найдена: %d клавиш · в поле: «%s»", s.nKeys, s.row)
-		kbLabel.TextColor3 = C.green
-	else
-		kbLabel.Text = "Клавиатура не найдена — сядь за стол к игроку, скрипт заметит её сам"
-		kbLabel.TextColor3 = C.mut
-	end
-end
-
--- DEBUG
-section(debugPage, "ПРОВЕРКА ИГРЫ")
-local scanCard = card(debugPage, 54)
-local sT = label(scanCard, "Scan", 14, C.txt, true)
-sT.Position, sT.Size = UDim2.fromOffset(14, 9), UDim2.new(1, -110, 0, 18)
-local sS = label(scanCard, "Клавиши, «Ввод», «Стереть», поле слова", 12, C.mut, false)
-sS.Position, sS.Size = UDim2.fromOffset(14, 28), UDim2.new(1, -110, 0, 16)
-local scanBtn = new("TextButton", { Text = "Scan", TextSize = 13, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.acc, AutoButtonColor = false,
-	Size = UDim2.fromOffset(70, 30), Position = UDim2.new(1, -84, 0.5, -15) }, scanCard)
-corner(scanBtn, 9)
-local outCard = card(debugPage, 190)
-local outLabel = label(outCard, "Сядь за стол и нажми Scan. Результат копируется в буфер.", 11, C.mut, false)
-outLabel.Position, outLabel.Size = UDim2.fromOffset(12, 8), UDim2.new(1, -24, 1, -16)
-outLabel.TextWrapped, outLabel.TextYAlignment = true, Enum.TextYAlignment.Top
-
-scanBtn.MouseButton1Click:Connect(function()
-	local ok, s = pcall(scan)
-	if not ok then outLabel.Text = "Ошибка Scan: " .. tostring(s) return end
-	local letters = {}
-	for k in pairs(s.keys) do letters[#letters + 1] = k end
-	table.sort(letters)
-	local lines = {
-		string.format("Клавиш найдено: %d", s.nKeys),
-		"Ввод: " .. tostring(s.enter ~= nil) .. "  Стереть: " .. tostring(s.erase ~= nil) .. "  Стереть всё: " .. tostring(s.eraseAll ~= nil),
-		"Поле со словом: «" .. s.row .. "»",
-		"Буквы: " .. table.concat(letters, " "),
-		string.format("Текстов: %d, одиночных букв: %d (скрыто: %d)", s.stat.texts, s.stat.single, s.stat.hidden),
-		"Клавиатура: " .. (s.keyParent and pathOf(s.keyParent) or "не найдена"),
-		"Способ нажатия: " .. METHODS[method] .. (methodOk and " (работает)" or " (не проверен)"),
-		"Выбор буквы: текст «выбери» " .. (s.pickPrompt and "есть" or "нет") .. ", кнопок-букв: " .. (s.picker and #s.picker or 0) .. " (вне клавиатуры кнопок-букв: " .. s.stat.stray .. ")",
-		string.format("Память: %d слов, слов противника: %d; сброс: %s", usedN, seenCount, lastResetText),
-	}
-	local rowsInfo = {}
-	for _, r in ipairs(s.rows) do rowsInfo[#rowsInfo + 1] = (r.mine and "моя" or (r.opp and "противник" or "чужая")) .. ":«" .. r.text .. "»" end
-	if #rowsInfo > 0 then lines[#lines + 1] = "Строки из букв: " .. table.concat(rowsInfo, "  ") end
-	if s.stat.hidden > 0 then
-		lines[#lines + 1] = "Скрытые буквы:"
-		for _, h in ipairs(s.stat.hiddenSamples) do lines[#lines + 1] = "  " .. h end
-	end
-	local text = table.concat(lines, "\n")
-	outLabel.Text = text
-	outLabel.TextColor3 = s.nKeys >= 20 and C.txt or C.gold
-	pcall(function() if setclipboard then setclipboard(text .. "\n\n" .. table.concat(logLines, "\n")) end end)
-end)
-
-local resetCard = card(debugPage, 54)
-local rT = label(resetCard, "Память слов", 14, C.txt, true)
-rT.Position, rT.Size = UDim2.fromOffset(14, 9), UDim2.new(1, -110, 0, 18)
-local rS = label(resetCard, "Забыть названные слова (новая игра)", 12, C.mut, false)
-rS.Position, rS.Size = UDim2.fromOffset(14, 28), UDim2.new(1, -110, 0, 16)
-local resetBtn = new("TextButton", { Text = "Сброс", TextSize = 13, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.red, AutoButtonColor = false,
-	Size = UDim2.fromOffset(70, 30), Position = UDim2.new(1, -84, 0.5, -15) }, resetCard)
-corner(resetBtn, 9)
-resetBtn.MouseButton1Click:Connect(function() resetMemory("вручную") end)
-
-local pbCard = card(debugPage, 54)
-local pbT = label(pbCard, "Выученные отказы", 14, C.txt, true)
-pbT.Position, pbT.Size = UDim2.fromOffset(14, 9), UDim2.new(1, -110, 0, 18)
-local pbS = label(pbCard, "Слова, которых нет в игре (файл)", 12, C.mut, false)
-pbS.Position, pbS.Size = UDim2.fromOffset(14, 28), UDim2.new(1, -110, 0, 16)
-local pbBtn = new("TextButton", { Text = "Очистить", TextSize = 12, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.red, AutoButtonColor = false,
-	Size = UDim2.fromOffset(80, 30), Position = UDim2.new(1, -94, 0.5, -15) }, pbCard)
-corner(pbBtn, 9)
-pbBtn.MouseButton1Click:Connect(function()
-	permBad, permBadN = {}, 0
-	savePermBad()
-	log("выученные отказы очищены")
-end)
-
-section(debugPage, "ЖУРНАЛ")
-local logCard = card(debugPage, 230)
-local logLabel = label(logCard, "", 11, C.mut, false)
-logLabel.Position, logLabel.Size = UDim2.fromOffset(12, 8), UDim2.new(1, -24, 1, -16)
-logLabel.TextWrapped, logLabel.TextYAlignment = true, Enum.TextYAlignment.Top
-onLog = function() logLabel.Text = table.concat(logLines, "\n") end
-
+newToggle(mainPage, "Следить за словами", "Не повторять уже названные слова", "WatchWorld")
 task.spawn(function()
 	local st = loadWords()
-	status("Слов в словаре: " .. wordCount .. " (" .. st.source .. ")")
 	log(string.format("словарь: %d слов, источник: %s", wordCount, st.source))
-	log(string.format("строк в файле: %d; принято: %d; не буквы: %d; длина не 3–20: %d; повторы: %d", st.lines, st.ok, st.badChars, st.badLen, st.dup))
 end)
 
 selectTab("Main")
