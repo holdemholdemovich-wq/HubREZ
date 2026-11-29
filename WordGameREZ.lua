@@ -20,7 +20,7 @@ local Settings = {
 	AutoWin = false,
 	Delay = 150,       -- пауза между нажатиями клавиш (мс)
 	ThinkTime = 800,   -- пауза перед началом ответа (мс)
-	HardEnds = true,   -- выбирать слова, заканчивающиеся на «трудные» буквы
+	Hints = false,     -- подсказки со словами для игрока
 	WatchWorld = true, -- читать слова противника с экрана и из мира
 }
 
@@ -101,6 +101,7 @@ local function chars(w) local t = {} for _, cp in utf8.codes(w) do t[#t + 1] = u
 ---------------------------------------------------------------- Словарь
 local byLetter, wordCount = {}, 0
 local seenW = {}
+local tierOf, endOf = {}, {}
 -- 0 = принято, 1 = не только русские буквы, 2 = длина не 3–20, 3 = повтор
 local function addWord(w)
 	w = lowerRu((w:gsub("[%s%c]", "")))
@@ -110,11 +111,26 @@ local function addWord(w)
 	if n < 3 or n > 20 then return 2 end
 	if seenW[w] then return 3 end
 	seenW[w] = true
+	endOf[w] = utf8.char(utf8.codepoint(w, utf8.offset(w, -1)))
 	local l = firstLetter(w)
 	byLetter[l] = byLetter[l] or {}
 	table.insert(byLetter[l], w)
 	wordCount += 1
 	return 0
+end
+-- чем меньше слов начинается на букву, тем «сложнее» окончание на неё: уровень 1 — самые трудные, 3 — обычные (ь, ъ, ы всегда обычные)
+local NEUTRAL = { ["ь"] = true, ["ъ"] = true, ["ы"] = true }
+local function computeTiers()
+	local arr = {}
+	tierOf = {}
+	local function add(cp)
+		local l = utf8.char(cp)
+		if NEUTRAL[l] then tierOf[l] = 3 else arr[#arr + 1] = { l = l, n = byLetter[l] and #byLetter[l] or 0 } end
+	end
+	for cp = 0x430, 0x44F do add(cp) end
+	add(0x451)
+	table.sort(arr, function(a, b) if a.n ~= b.n then return a.n < b.n end return a.l < b.l end)
+	for i, it in ipairs(arr) do tierOf[it.l] = (i <= 8) and 1 or ((i <= 16) and 2 or 3) end
 end
 local FALLBACK = "дом море енот тигр рыба аист торт тоннель лиса арбуз зебра апельсин нос слон нора ананас сок кот табурет тюлень нитка автобус сад дождь ёж жираф финик конь ёлка автомат тетрадь дерево облако окно ножницы собака арка аквариум мяч человек конфета ананас стол лимон носорог хлеб бабочка"
 local function loadWords()
@@ -140,6 +156,7 @@ local function loadWords()
 		end
 	end
 	if wordCount < 500 then for w in FALLBACK:gmatch("%S+") do addWord(w) end st.source = st.source .. " + мини-список" end
+	computeTiers()
 	return st
 end
 
@@ -150,6 +167,63 @@ local function log(msg)
 	logLines[#logLines + 1] = os.date("%H:%M:%S") .. "  " .. msg
 	if #logLines > 14 then table.remove(logLines, 1) end
 	onLog()
+end
+
+---------------------------------------------------------------- Память слов
+local used, bad = {}, {}
+local usedN, seenCount = 0, 0
+local lastResetText = "ещё не сбрасывалась"
+local onReset = function() end
+
+local function mk(w) return (w:gsub("ё", "е")) end -- е и ё считаем одной буквой
+local function markUsed(w)
+	local k = mk(w)
+	if used[k] then return false end
+	used[k] = true
+	usedN += 1
+	return true
+end
+local function isUsed(w) local k = mk(w) return used[k] or bad[k] end
+local function resetMemory(reason)
+	used, bad, usedN, seenCount = {}, {}, 0, 0
+	lastResetText = os.date("%H:%M:%S") .. " — " .. reason
+	log("память сброшена: " .. reason)
+	onReset(lastResetText)
+end
+
+local function commitWord(w)
+	if not Settings.WatchWorld then return end
+	if markUsed(w) then seenCount += 1 log("запомнил слово: " .. w) end
+end
+
+-- следит за строками из букв-квадратиков (слова противника): слово считается названным,
+-- когда оно простояло ≥1 сек, было заменено другим или исчезло
+local function makeTracker()
+	local st = {}
+	return function(rows)
+		local now = tick()
+		local seen = {}
+		for _, r in ipairs(rows) do
+			if not r.mine then
+				seen[r.key] = true
+				local e, t = st[r.key], r.text
+				if not e then
+					e = { text = t, since = now, done = false }
+					st[r.key] = e
+				elseif e.text ~= t then
+					if not e.done and (utf8.len(e.text) or 0) >= 3 and t:sub(1, #e.text) ~= e.text then commitWord(e.text) end
+					e.text, e.since, e.done = t, now, false
+				end
+				if not e.done and (utf8.len(e.text) or 0) >= 3 and now - e.since >= 1.0 then commitWord(e.text) e.done = true end
+			end
+		end
+		for k, e in pairs(st) do
+			if not seen[k] then
+				if not e.done and (utf8.len(e.text) or 0) >= 3 then commitWord(e.text) end
+				st[k] = nil
+			end
+		end
+	end
 end
 
 ---------------------------------------------------------------- Поиск элементов игры на экране
@@ -193,11 +267,16 @@ local function isWordLike(clean)
 	return true
 end
 
+local function isPickText(clean)
+	return clean:find("выбер", 1, true) ~= nil or clean:find("какой букв", 1, true) ~= nil or clean:find("начать с", 1, true) ~= nil or clean:find("начни с", 1, true) ~= nil
+end
+
 -- Один проход по экрану: клавиатура (одинаковые по размеру кнопки-буквы), «Ввод/Стереть», поле со словом (буквы в строку), слова на экране
 local function scan()
 	local singles, words, texts = {}, {}, {}
 	local enter, erase, eraseAll
-	local stat = { texts = 0, single = 0, hidden = 0, hiddenSamples = {} }
+	local pickPrompt = false
+	local stat = { texts = 0, single = 0, hidden = 0, hiddenSamples = {}, stray = 0 }
 	for _, o in ipairs(pg:GetDescendants()) do
 		if (o:IsA("TextLabel") or o:IsA("TextButton")) and not (selfGui and o:IsDescendantOf(selfGui)) then
 			local ok, clean = pcall(norm, o.Text)
@@ -207,6 +286,7 @@ local function scan()
 				local n = utf8.len(clean)
 				if isVis then
 					if stat.texts < 400 and n and n <= 40 then texts[clean] = true end
+					if n and n <= 60 and isPickText(clean) then pickPrompt = true end
 					if clean == "ввод" then enter = tapTarget(o)
 					elseif clean == "стереть всё" or clean == "стереть все" then eraseAll = tapTarget(o)
 					elseif clean == "стереть" then erase = tapTarget(o)
@@ -249,33 +329,55 @@ local function scan()
 		end
 	end
 
-	-- поле со словом: остальные одиночные буквы, собранные в одну строку (по Y), слева направо
-	local groups = {}
+	-- строки из букв-квадратиков: по BillboardGui (над головой игрока) или по высоте на экране
+	local char = player.Character
+	local groups, byKey = {}, {}
 	for _, s in ipairs(singles) do
 		if not s.isKey then
-			local y = s.obj.AbsolutePosition.Y
-			local g
-			for _, gg in ipairs(groups) do if math.abs(gg.y - y) < 25 then g = gg break end end
-			if not g then g = { y = y, items = {} } groups[#groups + 1] = g end
+			local bb = s.obj:FindFirstAncestorOfClass("BillboardGui")
+			local key = bb or ("y" .. math.floor(s.obj.AbsolutePosition.Y / 25 + 0.5))
+			local g = byKey[key]
+			if not g then g = { key = key, bb = bb, items = {} } byKey[key] = g groups[#groups + 1] = g end
 			g.items[#g.items + 1] = s
 		end
 	end
-	local bestG
+	local rows, mineRow, plainBest, anyBest = {}, nil, nil, nil
 	for _, g in ipairs(groups) do
-		if not bestG or #g.items > #bestG.items then bestG = g end
-	end
-	local row = ""
-	if bestG then
-		table.sort(bestG.items, function(a, b) return a.obj.AbsolutePosition.X < b.obj.AbsolutePosition.X end)
+		table.sort(g.items, function(a, b) return a.obj.AbsolutePosition.X < b.obj.AbsolutePosition.X end)
 		local t, lastX, lastL = {}, -1e9, nil
-		for _, s in ipairs(bestG.items) do
+		for _, s in ipairs(g.items) do
 			local x = s.obj.AbsolutePosition.X
 			if not (lastL == s.letter and math.abs(x - lastX) < 4) then t[#t + 1] = s.letter end -- дубль-обводка на том же месте
 			lastX, lastL = x, s.letter
 		end
-		row = table.concat(t)
+		g.text, g.n = table.concat(t), #t
+		g.mine = g.bb ~= nil and char ~= nil and ((g.bb.Adornee ~= nil and g.bb.Adornee:IsDescendantOf(char)) or g.bb:IsDescendantOf(char))
+		rows[#rows + 1] = { key = g.key, text = g.text, mine = g.mine }
+		if g.mine and not mineRow then mineRow = g end
+		if not g.bb and (not plainBest or g.n > plainBest.n) then plainBest = g end
+		if not anyBest or g.n > anyBest.n then anyBest = g end
 	end
-	return { keys = keys, nKeys = nKeys, enter = enter, erase = erase, eraseAll = eraseAll, row = row, words = words, texts = texts, stat = stat, keyParent = keyParent }
+	local rg = mineRow or plainBest or anyBest
+	local row = rg and rg.text or ""
+
+	-- окно «выбери стартовую букву»: есть текст-подсказка и ≥5 кнопок-букв
+	local picker = nil
+	local cand, seenL = {}, {}
+	if nKeys >= 20 and not enter then
+		for l, b in pairs(keys) do cand[#cand + 1] = { letter = l, btn = b } end
+	else
+		for _, s in ipairs(singles) do
+			if not s.isKey and not seenL[s.letter] then
+				local t = tapTarget(s.obj)
+				if t:IsA("GuiButton") then seenL[s.letter] = true cand[#cand + 1] = { letter = s.letter, btn = t } end
+			end
+		end
+		stat.stray = #cand
+	end
+	if pickPrompt and #cand >= 5 then picker = cand end
+
+	return { keys = keys, nKeys = nKeys, enter = enter, erase = erase, eraseAll = eraseAll, row = row, rows = rows, words = words, texts = texts,
+		stat = stat, keyParent = keyParent, picker = picker, pickPrompt = pickPrompt }
 end
 
 ---------------------------------------------------------------- Нажатие на кнопку (сам подбирает рабочий способ)
@@ -329,37 +431,56 @@ local function tapWith(btn, m)
 end
 
 ---------------------------------------------------------------- Логика Auto-Win
-local used, bad = {}, {}
-local seenCount = 0
-local function resetMemory(reason)
-	used, bad, seenCount = {}, {}, 0
-	log("память слов сброшена: " .. reason)
-end
--- чем меньше слов начинается на эту букву, тем сложнее противнику ответить (й, ё, щ, э, ю — самые трудные)
-local HARD = { ["ё"] = 6, ["э"] = 6, ["щ"] = 5, ["й"] = 5, ["ю"] = 5, ["ц"] = 3, ["ж"] = 3, ["ф"] = 3, ["х"] = 3, ["ш"] = 2 }
 local status = function() end
 local onScan = function() end
+local onHint = function() end
 local alive = true
 local busy = false
 
-local function pickWord(letter)
+local function freeCount(letter)
+	local n = 0
 	local list = byLetter[letter]
-	if not list then return nil end
-	local best, bestScore
-	for _ = 1, 900 do
-		local w = list[math.random(1, #list)]
-		if not used[w] and not bad[w] then
-			if not Settings.HardEnds then return w end
-			local chs = chars(w)
-			local score = HARD[chs[#chs]] or 0
-			if not bestScore or score > bestScore then best, bestScore = w, score end
-			if score >= 6 then break end
+	if list then for _, w in ipairs(list) do if not isUsed(w) then n += 1 end end end
+	return n
+end
+
+-- сначала слова с самыми трудными окончаниями (разными), когда они кончились — следующий уровень, потом любые
+local function chooseWords(L, n)
+	local res, list = {}, byLetter[L]
+	if not list then return res end
+	local buckets, tierEnds = {}, { {}, {}, {} }
+	for _, w in ipairs(list) do
+		if not isUsed(w) then
+			local e = endOf[w]
+			local b = buckets[e]
+			if not b then
+				b = {}
+				buckets[e] = b
+				local tr = tierOf[e] or 3
+				tierEnds[tr][#tierEnds[tr] + 1] = e
+			end
+			b[#b + 1] = w
 		end
 	end
-	if best then return best end
-	for _, w in ipairs(list) do if not used[w] and not bad[w] then return w end end
-	return nil
+	for _ = 1, n do
+		local picked
+		for tr = 1, 3 do
+			local live = {}
+			for _, e in ipairs(tierEnds[tr]) do if #buckets[e] > 0 then live[#live + 1] = e end end
+			if #live > 0 then
+				local b = buckets[live[math.random(1, #live)]]
+				local idx = math.random(1, #b)
+				picked = b[idx]
+				table.remove(b, idx)
+				break
+			end
+		end
+		if not picked then break end
+		res[#res + 1] = picked
+	end
+	return res
 end
+local function pickWord(L) return chooseWords(L, 1)[1] end
 
 local function lcp(a, b)
 	local i = 0
@@ -440,7 +561,7 @@ local function playTurn(L, s)
 			log("нет слов на «" .. L .. "»")
 			return "nowords"
 		end
-		used[w] = true
+		markUsed(w)
 		status("Пишу: " .. w)
 		log("пишу: " .. w)
 		local ok, res = typeWord(w, s)
@@ -471,7 +592,7 @@ local function playTurn(L, s)
 			status("Засчитано: " .. w .. ". Жду противника…", C.green)
 			return "ok"
 		end
-		bad[w] = true
+		bad[mk(w)] = true
 		log("не засчитано: " .. w)
 		status("Не засчитано: " .. w .. " — пробую другое", C.gold)
 		s = last or scan()
@@ -480,69 +601,115 @@ local function playTurn(L, s)
 	return "failed"
 end
 
--- память слов сбрасывается сама: игра закончилась (клавиатура пропала), герой умер или встал из-за стола
-local function resetMemory(reason)
-	local n = 0
-	for _ in pairs(used) do n += 1 end
-	if n == 0 and seenCount == 0 then return end
-	used, bad, seenCount = {}, {}, 0
-	log("память слов сброшена: " .. reason)
-end
-
-local function hookCharacter(char)
-	task.spawn(function()
-		local hum = char:WaitForChild("Humanoid", 15)
-		if not hum or not alive then return end
-		track(hum.Died:Connect(function() resetMemory("герой умер") end))
-		track(hum:GetPropertyChangedSignal("Sit"):Connect(function()
-			if not hum.Sit then
-				task.delay(0.5, function() if alive and not hum.Sit then resetMemory("встал из-за стола") end end)
-			end
-		end))
-	end)
-end
-if player.Character then hookCharacter(player.Character) end
-track(player.CharacterAdded:Connect(function(char)
-	resetMemory("новый персонаж")
-	hookCharacter(char)
-end))
-
--- слова противника/свои с экрана и из мира (над головами) попадают в «использованные»
+-- слова, которые видны на экране целиком (текстом), сразу попадают в память
 local function rememberWords(list)
-	for _, w in ipairs(list) do
-		if not used[w] then used[w] = true seenCount += 1 end
+	for _, w in ipairs(list) do if markUsed(w) then seenCount += 1 end end
+end
+
+-- сброс памяти: герой погиб / возродился / встал из-за стола
+local function hookChar(char)
+	local hum = char:WaitForChild("Humanoid", 10)
+	if not hum then return end
+	track(hum.Died:Connect(function() resetMemory("герой погиб") end))
+	local wasSit = hum.Sit
+	track(hum:GetPropertyChangedSignal("Sit"):Connect(function()
+		if wasSit and not hum.Sit then resetMemory("герой встал") end
+		wasSit = hum.Sit
+	end))
+end
+if player.Character then task.spawn(hookChar, player.Character) end
+track(player.CharacterAdded:Connect(function(c) resetMemory("респавн") task.spawn(hookChar, c) end))
+
+-- подсказки: слова, которые можно написать самому
+local hintKeyCache, hintWords, hintShown = nil, {}, nil
+local function updateHints(s, kb)
+	local text = ""
+	if Settings.Hints then
+		if s.picker then
+			local list = {}
+			for _, c in ipairs(s.picker) do list[#list + 1] = { l = c.letter, n = freeCount(c.letter) } end
+			table.sort(list, function(a, b) return a.n > b.n end)
+			local t = {}
+			for i = 1, math.min(3, #list) do t[#t + 1] = "«" .. list[i].l .. "»" end
+			text = "Начни с буквы: " .. table.concat(t, ", ")
+		elseif kb and (utf8.len(s.row) or 0) == 1 then
+			local key = s.row .. "|" .. usedN
+			if key ~= hintKeyCache then hintKeyCache, hintWords = key, chooseWords(s.row, 3) end
+			if #hintWords > 0 then
+				local t = {}
+				for _, w in ipairs(hintWords) do t[#t + 1] = w .. " →" .. (endOf[w] or "?") end
+				text = "На «" .. s.row .. "»:  " .. table.concat(t, "  ·  ")
+			else
+				text = "На «" .. s.row .. "» слов не осталось"
+			end
+		else
+			text = kb and "Жду ход…" or "Сядь за стол к игроку"
+		end
 	end
+	if text ~= hintShown then hintShown = text onHint(text) end
+end
+
+-- выбор стартовой буквы: одна из букв, на которые больше всего неиспользованных слов
+local function chooseStartLetter(s)
+	local avail = {}
+	for _, c in ipairs(s.picker) do avail[#avail + 1] = { c = c, n = freeCount(c.letter) } end
+	table.sort(avail, function(a, b) return a.n > b.n end)
+	return avail[math.random(1, math.min(5, #avail))].c
 end
 
 task.spawn(function()
 	local turn = { waitChange = false, lastL = nil, lastDone = 0 }
 	local hadKb, kbLostAt = false, nil
-	local kbSeen, kbLostAt = false, nil
+	local pickerActive, lastPick = false, 0
+	local trackPG = makeTracker()
 	while alive do
 		task.wait(0.4)
 		local ok, err = pcall(function()
 			local s = scan()
-			if Settings.WatchWorld then rememberWords(s.words) end
+			if Settings.WatchWorld then rememberWords(s.words) trackPG(s.rows) end
 			local kb = s.nKeys >= 20 and s.enter ~= nil
-			if kb then
-				kbSeen, kbLostAt = true, nil
-			elseif kbSeen then
-				kbLostAt = kbLostAt or tick()
-				if tick() - kbLostAt >= 3 then
-					kbSeen, kbLostAt = false, nil
-					resetMemory("игра закончилась")
-				end
-			end
 			onScan(s, kb)
+			updateHints(s, kb)
+
+			-- запасной сброс: клавиатуры нет больше минуты (противник мог просто думать — поэтому не раньше)
 			if kb then
 				hadKb, kbLostAt = true, nil
 			elseif hadKb then
 				kbLostAt = kbLostAt or tick()
-				if tick() - kbLostAt >= 4 then
+				if tick() - kbLostAt >= 60 then
 					hadKb, kbLostAt = false, nil
-					resetMemory("игра закончилась (клавиатура исчезла)")
+					resetMemory("клавиатуры нет больше минуты")
 				end
 			end
+
+			-- начало игры: окно выбора буквы → новая игра, память чистим
+			if s.picker then
+				if not pickerActive then
+					pickerActive = true
+					resetMemory("новая игра (выбор буквы)")
+					log("вижу выбор буквы: " .. #s.picker .. " кнопок")
+				end
+				if Settings.AutoWin and not busy and tick() - lastPick > 3 then
+					busy = true
+					lastPick = tick()
+					status("Выбираю стартовую букву…")
+					task.wait(Settings.ThinkTime / 1000)
+					local c = chooseStartLetter(s)
+					log("выбираю стартовую букву «" .. c.letter .. "»")
+					for _ = 1, 5 do
+						if not alive then break end
+						tapWith(c.btn, method)
+						task.wait(0.8)
+						local ok2, ns = pcall(scan)
+						if ok2 and not ns.picker then methodOk = true break end
+						if not methodOk then method = method % #METHODS + 1 end
+					end
+					busy = false
+				end
+				return
+			end
+			pickerActive = false
+
 			if not Settings.AutoWin or busy then return end
 			if not kb then
 				status("Жду клавиатуру — сядь за стол к игроку")
@@ -569,35 +736,44 @@ task.spawn(function()
 	end
 end)
 
-local function hookChar(char)
-	local hum = char:WaitForChild("Humanoid", 10)
-	if not hum then return end
-	track(hum.Died:Connect(function() resetMemory("герой погиб") end))
-	local wasSit = hum.Sit
-	track(hum:GetPropertyChangedSignal("Sit"):Connect(function()
-		if wasSit and not hum.Sit then resetMemory("герой встал") end
-		wasSit = hum.Sit
-	end))
-end
-if player.Character then task.spawn(hookChar, player.Character) end
-track(player.CharacterAdded:Connect(function(c) resetMemory("респавн") task.spawn(hookChar, c) end))
-
--- слова в мире (BillboardGui/SurfaceGui над игроками), раз в пару секунд, без подвисаний
+-- слова в мире (BillboardGui/SurfaceGui над игроками): целые слова и строки из букв-квадратиков, раз в пару секунд
 task.spawn(function()
+	local trackW = makeTracker()
 	while alive do
 		task.wait(2.5)
 		if Settings.WatchWorld then
 			pcall(function()
-				local found, i = {}, 0
+				local found, groups, i = {}, {}, 0
+				local char = player.Character
 				for _, o in ipairs(workspace:GetDescendants()) do
 					i += 1
 					if i % 2500 == 0 then task.wait() end
 					if o:IsA("TextLabel") and o.Visible then
-						local ok, clean = pcall(norm, o.Text)
-						if ok and isWordLike(clean) and (o:FindFirstAncestorWhichIsA("BillboardGui") or o:FindFirstAncestorWhichIsA("SurfaceGui")) then found[#found + 1] = clean end
+						local g0 = o:FindFirstAncestorWhichIsA("BillboardGui") or o:FindFirstAncestorWhichIsA("SurfaceGui")
+						if g0 and g0.Enabled then
+							local ok, clean = pcall(norm, o.Text)
+							if ok and clean ~= "" then
+								if isWordLike(clean) then
+									found[#found + 1] = clean
+								elseif utf8.len(clean) == 1 and isCyr(utf8.codepoint(clean, 1)) then
+									local g = groups[g0]
+									if not g then g = {} groups[g0] = g end
+									g[#g + 1] = { x = o.AbsolutePosition.X, l = clean }
+								end
+							end
+						end
 					end
 				end
 				rememberWords(found)
+				local rows = {}
+				for key, g in pairs(groups) do
+					table.sort(g, function(a, b) return a.x < b.x end)
+					local t = {}
+					for _, it in ipairs(g) do t[#t + 1] = it.l end
+					local mine = char ~= nil and ((key:IsA("BillboardGui") and key.Adornee ~= nil and key.Adornee:IsDescendantOf(char)) or key:IsDescendantOf(char))
+					rows[#rows + 1] = { key = key, text = table.concat(t), mine = mine }
+				end
+				trackW(rows)
 			end)
 		end
 	end
@@ -736,7 +912,7 @@ local function card(parent, h)
 	return f
 end
 
-local function newToggle(parent, text, subtext, key)
+local function newToggle(parent, text, subtext, key, onChange)
 	local row = card(parent, 54)
 	local t = label(row, text, 14, C.txt, true)
 	t.Position, t.Size = UDim2.fromOffset(14, 9), UDim2.new(1, -76, 0, 18)
@@ -754,7 +930,7 @@ local function newToggle(parent, text, subtext, key)
 			BackgroundColor3 = state and Color3.new(1, 1, 1) or Color3.fromRGB(154, 154, 181) }):Play()
 	end
 	render(false)
-	sw.MouseButton1Click:Connect(function() state = not state Settings[key] = state render(true) end)
+	sw.MouseButton1Click:Connect(function() state = not state Settings[key] = state render(true) if onChange then onChange(state) end end)
 	return row
 end
 
@@ -808,14 +984,65 @@ local function newSlider(parent, text, key, min, max, suffix)
 end
 
 ---------------------------------------------------------------- Страницы
-local mainPage = newPage("Auto-Win")
-newTab("Auto-Win", "Auto-Win")
+local mainPage = newPage("Main")
+local debugPage = newPage("Debug")
+newTab("Main", "Main")
+newTab("Debug", "Debug")
 
-section(mainPage, "АВТО-ОТВЕТ")
-newToggle(mainPage, "Auto-Win", "Сам пишет слово на нужную букву", "AutoWin")
+-- плавающая плашка с подсказкой (видна и когда меню свёрнуто)
+local hudFrame = new("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 108), Size = UDim2.fromOffset(380, 36), BackgroundColor3 = C.bg,
+	BackgroundTransparency = 0.12, BorderSizePixel = 0, Visible = false, ZIndex = 20 }, gui)
+corner(hudFrame, 12) stroke(hudFrame, C.acc, 1.5, 0.2)
+local hudLabel = label(hudFrame, "", 13, C.txt, true)
+hudLabel.Position, hudLabel.Size, hudLabel.TextXAlignment, hudLabel.ZIndex = UDim2.fromOffset(10, 0), UDim2.new(1, -20, 1, 0), Enum.TextXAlignment.Center, 21
+hudLabel.TextTruncate = Enum.TextTruncate.AtEnd
+local hudScale = new("UIScale", {}, hudFrame)
+local function updHud() hudScale.Scale = math.clamp(camera.ViewportSize.X * 0.92 / 400, 0.5, 1) end
+updHud()
+track(camera:GetPropertyChangedSignal("ViewportSize"):Connect(updHud))
+
+-- MAIN: подсказки и память слов
+section(mainPage, "MAIN")
+local hintCard
+newToggle(mainPage, "Подсказки", "Слова, которые можно написать самому", "Hints", function(on)
+	hintCard.Visible = on
+	if not on then hudFrame.Visible = false end
+end)
+hintCard = card(mainPage, 62)
+hintCard.Visible = Settings.Hints
+local hintLabel = label(hintCard, "Подсказка появится на твоём ходу", 13, C.txt, true)
+hintLabel.Position, hintLabel.Size = UDim2.fromOffset(14, 4), UDim2.new(1, -28, 1, -8)
+hintLabel.TextWrapped = true
+onHint = function(text)
+	hintLabel.Text = text ~= "" and text or "Подсказка появится на твоём ходу"
+	hudLabel.Text = text
+	hudFrame.Visible = Settings.Hints and text ~= ""
+end
+
+local memCard = card(mainPage, 62)
+local memLabel = label(memCard, "В памяти слов: 0", 13, C.txt, true)
+memLabel.Position, memLabel.Size = UDim2.fromOffset(14, 8), UDim2.new(1, -28, 0, 20)
+local memReset = label(memCard, "Последний сброс: ещё не сбрасывалась", 11, C.mut, false)
+memReset.Position, memReset.Size = UDim2.fromOffset(14, 32), UDim2.new(1, -28, 0, 22)
+memReset.TextWrapped = true
+local memStroke = memCard:FindFirstChildOfClass("UIStroke")
+onReset = function(text)
+	memReset.Text = "Последний сброс: " .. text
+	memReset.TextColor3 = C.green
+	memLabel.TextColor3 = C.green
+	if memStroke then memStroke.Color = C.green end
+	task.delay(1.6, function()
+		memReset.TextColor3 = C.mut
+		memLabel.TextColor3 = C.txt
+		if memStroke then TweenService:Create(memStroke, TI, { Color = C.line }):Play() end
+	end)
+end
+
+-- AUTO-WIN
+section(mainPage, "AUTO-WIN")
+newToggle(mainPage, "Auto-Win", "Сам выбирает букву и отвечает словами", "AutoWin")
 newSlider(mainPage, "Скорость нажатий (пауза)", "Delay", 20, 600, " мс")
 newSlider(mainPage, "Пауза перед ответом", "ThinkTime", 0, 4000, " мс")
-newToggle(mainPage, "Сложные слова", "Слова-ловушки на й, ё, щ, ю, ц, ж, ф, х", "HardEnds")
 newToggle(mainPage, "Следить за словами", "Свои и чужие слова не повторяются", "WatchWorld")
 section(mainPage, "СОСТОЯНИЕ")
 local kbCard = card(mainPage, 50)
@@ -831,14 +1058,80 @@ status = function(text, color)
 	stLabel.TextColor3 = color or C.mut
 end
 onScan = function(s, kb)
-	if kb then
-		kbLabel.Text = string.format("Клавиатура найдена: %d клавиш · в поле: «%s»\nСлов в памяти: %d (чужих/своих с экрана: %d)", s.nKeys, s.row, (function() local n = 0 for _ in pairs(used) do n += 1 end return n end)(), seenCount)
+	memLabel.Text = string.format("В памяти слов: %d  (с экрана: %d)", usedN, seenCount)
+	if s.picker then
+		kbLabel.Text = "Окно выбора стартовой буквы: " .. #s.picker .. " кнопок"
+		kbLabel.TextColor3 = C.gold
+	elseif kb then
+		kbLabel.Text = string.format("Клавиатура найдена: %d клавиш · в поле: «%s»", s.nKeys, s.row)
 		kbLabel.TextColor3 = C.green
 	else
 		kbLabel.Text = "Клавиатура не найдена — сядь за стол к игроку, скрипт заметит её сам"
 		kbLabel.TextColor3 = C.mut
 	end
 end
+
+-- DEBUG
+section(debugPage, "ПРОВЕРКА ИГРЫ")
+local scanCard = card(debugPage, 54)
+local sT = label(scanCard, "Scan", 14, C.txt, true)
+sT.Position, sT.Size = UDim2.fromOffset(14, 9), UDim2.new(1, -110, 0, 18)
+local sS = label(scanCard, "Клавиши, «Ввод», «Стереть», поле слова", 12, C.mut, false)
+sS.Position, sS.Size = UDim2.fromOffset(14, 28), UDim2.new(1, -110, 0, 16)
+local scanBtn = new("TextButton", { Text = "Scan", TextSize = 13, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.acc, AutoButtonColor = false,
+	Size = UDim2.fromOffset(70, 30), Position = UDim2.new(1, -84, 0.5, -15) }, scanCard)
+corner(scanBtn, 9)
+local outCard = card(debugPage, 190)
+local outLabel = label(outCard, "Сядь за стол и нажми Scan. Результат копируется в буфер.", 11, C.mut, false)
+outLabel.Position, outLabel.Size = UDim2.fromOffset(12, 8), UDim2.new(1, -24, 1, -16)
+outLabel.TextWrapped, outLabel.TextYAlignment = true, Enum.TextYAlignment.Top
+
+scanBtn.MouseButton1Click:Connect(function()
+	local ok, s = pcall(scan)
+	if not ok then outLabel.Text = "Ошибка Scan: " .. tostring(s) return end
+	local letters = {}
+	for k in pairs(s.keys) do letters[#letters + 1] = k end
+	table.sort(letters)
+	local lines = {
+		string.format("Клавиш найдено: %d", s.nKeys),
+		"Ввод: " .. tostring(s.enter ~= nil) .. "  Стереть: " .. tostring(s.erase ~= nil) .. "  Стереть всё: " .. tostring(s.eraseAll ~= nil),
+		"Поле со словом: «" .. s.row .. "»",
+		"Буквы: " .. table.concat(letters, " "),
+		string.format("Текстов: %d, одиночных букв: %d (скрыто: %d)", s.stat.texts, s.stat.single, s.stat.hidden),
+		"Клавиатура: " .. (s.keyParent and pathOf(s.keyParent) or "не найдена"),
+		"Способ нажатия: " .. METHODS[method] .. (methodOk and " (работает)" or " (не проверен)"),
+		"Выбор буквы: текст «выбери» " .. (s.pickPrompt and "есть" or "нет") .. ", кнопок-букв: " .. (s.picker and #s.picker or 0) .. " (вне клавиатуры кнопок-букв: " .. s.stat.stray .. ")",
+		string.format("Память: %d слов, слов с экрана: %d; сброс: %s", usedN, seenCount, lastResetText),
+	}
+	local rowsInfo = {}
+	for _, r in ipairs(s.rows) do rowsInfo[#rowsInfo + 1] = (r.mine and "моя" or "чужая") .. ":«" .. r.text .. "»" end
+	if #rowsInfo > 0 then lines[#lines + 1] = "Строки из букв: " .. table.concat(rowsInfo, "  ") end
+	if s.stat.hidden > 0 then
+		lines[#lines + 1] = "Скрытые буквы:"
+		for _, h in ipairs(s.stat.hiddenSamples) do lines[#lines + 1] = "  " .. h end
+	end
+	local text = table.concat(lines, "\n")
+	outLabel.Text = text
+	outLabel.TextColor3 = s.nKeys >= 20 and C.txt or C.gold
+	pcall(function() if setclipboard then setclipboard(text .. "\n\n" .. table.concat(logLines, "\n")) end end)
+end)
+
+local resetCard = card(debugPage, 54)
+local rT = label(resetCard, "Память слов", 14, C.txt, true)
+rT.Position, rT.Size = UDim2.fromOffset(14, 9), UDim2.new(1, -110, 0, 18)
+local rS = label(resetCard, "Забыть названные слова (новая игра)", 12, C.mut, false)
+rS.Position, rS.Size = UDim2.fromOffset(14, 28), UDim2.new(1, -110, 0, 16)
+local resetBtn = new("TextButton", { Text = "Сброс", TextSize = 13, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.red, AutoButtonColor = false,
+	Size = UDim2.fromOffset(70, 30), Position = UDim2.new(1, -84, 0.5, -15) }, resetCard)
+corner(resetBtn, 9)
+resetBtn.MouseButton1Click:Connect(function() resetMemory("вручную") end)
+
+section(debugPage, "ЖУРНАЛ")
+local logCard = card(debugPage, 230)
+local logLabel = label(logCard, "", 11, C.mut, false)
+logLabel.Position, logLabel.Size = UDim2.fromOffset(12, 8), UDim2.new(1, -24, 1, -16)
+logLabel.TextWrapped, logLabel.TextYAlignment = true, Enum.TextYAlignment.Top
+onLog = function() logLabel.Text = table.concat(logLines, "\n") end
 
 task.spawn(function()
 	local st = loadWords()
@@ -847,7 +1140,7 @@ task.spawn(function()
 	log(string.format("строк в файле: %d; принято: %d; не буквы: %d; длина не 3–20: %d; повторы: %d", st.lines, st.ok, st.badChars, st.badLen, st.dup))
 end)
 
-selectTab("Auto-Win")
+selectTab("Main")
 
 ---------------------------------------------------------------- Свернуть / закрыть
 local rolled, hidden = false, false
