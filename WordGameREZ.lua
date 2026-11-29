@@ -204,7 +204,7 @@ local function makeTracker()
 		local now = tick()
 		local seen = {}
 		for _, r in ipairs(rows) do
-			if not r.mine then
+			if r.opp then
 				seen[r.key] = true
 				local e, t = st[r.key], r.text
 				if not e then
@@ -258,6 +258,19 @@ end
 
 local function pathOf(o)
 	return (o:GetFullName():gsub("^.-PlayerGui%.", ""))
+end
+
+-- строка букв над головой другого игрока рядом со мной (≤25 стадов) = слово противника
+local function billboardOwnerNear(bb)
+	local part = bb.Adornee
+	if not part and bb.Parent and bb.Parent:IsA("BasePart") then part = bb.Parent end
+	if not part then return false end
+	local model = part:FindFirstAncestorOfClass("Model")
+	local plr = model and Players:GetPlayerFromCharacter(model)
+	if not plr or plr == player then return false end
+	local me = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	if not me then return false end
+	return (part.Position - me.Position).Magnitude <= 25
 end
 
 local function isWordLike(clean)
@@ -352,7 +365,7 @@ local function scan()
 		end
 		g.text, g.n = table.concat(t), #t
 		g.mine = g.bb ~= nil and char ~= nil and ((g.bb.Adornee ~= nil and g.bb.Adornee:IsDescendantOf(char)) or g.bb:IsDescendantOf(char))
-		rows[#rows + 1] = { key = g.key, text = g.text, mine = g.mine }
+		rows[#rows + 1] = { key = g.key, text = g.text, mine = g.mine, opp = g.bb ~= nil and not g.mine and billboardOwnerNear(g.bb) }
 		if g.mine and not mineRow then mineRow = g end
 		if not g.bb and (not plainBest or g.n > plainBest.n) then plainBest = g end
 		if not anyBest or g.n > anyBest.n then anyBest = g end
@@ -601,11 +614,6 @@ local function playTurn(L, s)
 	return "failed"
 end
 
--- слова, которые видны на экране целиком (текстом), сразу попадают в память
-local function rememberWords(list)
-	for _, w in ipairs(list) do if markUsed(w) then seenCount += 1 end end
-end
-
 -- сброс памяти: герой погиб / возродился / встал из-за стола
 local function hookChar(char)
 	local hum = char:WaitForChild("Humanoid", 10)
@@ -666,7 +674,7 @@ task.spawn(function()
 		task.wait(0.4)
 		local ok, err = pcall(function()
 			local s = scan()
-			if Settings.WatchWorld then rememberWords(s.words) trackPG(s.rows) end
+			if Settings.WatchWorld then trackPG(s.rows) end
 			local kb = s.nKeys >= 20 and s.enter ~= nil
 			onScan(s, kb)
 			updateHints(s, kb)
@@ -736,42 +744,35 @@ task.spawn(function()
 	end
 end)
 
--- слова в мире (BillboardGui/SurfaceGui над игроками): целые слова и строки из букв-квадратиков, раз в пару секунд
+-- слова противника в мире: строки букв-квадратиков над головой другого игрока рядом (BillboardGui в workspace), раз в пару секунд
 task.spawn(function()
 	local trackW = makeTracker()
 	while alive do
 		task.wait(2.5)
 		if Settings.WatchWorld then
 			pcall(function()
-				local found, groups, i = {}, {}, 0
-				local char = player.Character
+				local groups, i = {}, 0
 				for _, o in ipairs(workspace:GetDescendants()) do
 					i += 1
 					if i % 2500 == 0 then task.wait() end
 					if o:IsA("TextLabel") and o.Visible then
-						local g0 = o:FindFirstAncestorWhichIsA("BillboardGui") or o:FindFirstAncestorWhichIsA("SurfaceGui")
+						local g0 = o:FindFirstAncestorOfClass("BillboardGui")
 						if g0 and g0.Enabled then
 							local ok, clean = pcall(norm, o.Text)
-							if ok and clean ~= "" then
-								if isWordLike(clean) then
-									found[#found + 1] = clean
-								elseif utf8.len(clean) == 1 and isCyr(utf8.codepoint(clean, 1)) then
-									local g = groups[g0]
-									if not g then g = {} groups[g0] = g end
-									g[#g + 1] = { x = o.AbsolutePosition.X, l = clean }
-								end
+							if ok and utf8.len(clean) == 1 and isCyr(utf8.codepoint(clean, 1)) then
+								local g = groups[g0]
+								if not g then g = {} groups[g0] = g end
+								g[#g + 1] = { x = o.AbsolutePosition.X, l = clean }
 							end
 						end
 					end
 				end
-				rememberWords(found)
 				local rows = {}
 				for key, g in pairs(groups) do
 					table.sort(g, function(a, b) return a.x < b.x end)
 					local t = {}
 					for _, it in ipairs(g) do t[#t + 1] = it.l end
-					local mine = char ~= nil and ((key:IsA("BillboardGui") and key.Adornee ~= nil and key.Adornee:IsDescendantOf(char)) or key:IsDescendantOf(char))
-					rows[#rows + 1] = { key = key, text = table.concat(t), mine = mine }
+					rows[#rows + 1] = { key = key, text = table.concat(t), opp = billboardOwnerNear(key) }
 				end
 				trackW(rows)
 			end)
@@ -1043,7 +1044,7 @@ section(mainPage, "AUTO-WIN")
 newToggle(mainPage, "Auto-Win", "Сам выбирает букву и отвечает словами", "AutoWin")
 newSlider(mainPage, "Скорость нажатий (пауза)", "Delay", 20, 600, " мс")
 newSlider(mainPage, "Пауза перед ответом", "ThinkTime", 0, 4000, " мс")
-newToggle(mainPage, "Следить за словами", "Свои и чужие слова не повторяются", "WatchWorld")
+newToggle(mainPage, "Следить за словами", "Запоминать слова противника", "WatchWorld")
 section(mainPage, "СОСТОЯНИЕ")
 local kbCard = card(mainPage, 50)
 local kbLabel = label(kbCard, "Клавиатура: ищу…", 12, C.mut, false)
@@ -1058,7 +1059,7 @@ status = function(text, color)
 	stLabel.TextColor3 = color or C.mut
 end
 onScan = function(s, kb)
-	memLabel.Text = string.format("В памяти слов: %d  (с экрана: %d)", usedN, seenCount)
+	memLabel.Text = string.format("В памяти слов: %d  (слов противника: %d)", usedN, seenCount)
 	if s.picker then
 		kbLabel.Text = "Окно выбора стартовой буквы: " .. #s.picker .. " кнопок"
 		kbLabel.TextColor3 = C.gold
@@ -1101,10 +1102,10 @@ scanBtn.MouseButton1Click:Connect(function()
 		"Клавиатура: " .. (s.keyParent and pathOf(s.keyParent) or "не найдена"),
 		"Способ нажатия: " .. METHODS[method] .. (methodOk and " (работает)" or " (не проверен)"),
 		"Выбор буквы: текст «выбери» " .. (s.pickPrompt and "есть" or "нет") .. ", кнопок-букв: " .. (s.picker and #s.picker or 0) .. " (вне клавиатуры кнопок-букв: " .. s.stat.stray .. ")",
-		string.format("Память: %d слов, слов с экрана: %d; сброс: %s", usedN, seenCount, lastResetText),
+		string.format("Память: %d слов, слов противника: %d; сброс: %s", usedN, seenCount, lastResetText),
 	}
 	local rowsInfo = {}
-	for _, r in ipairs(s.rows) do rowsInfo[#rowsInfo + 1] = (r.mine and "моя" or "чужая") .. ":«" .. r.text .. "»" end
+	for _, r in ipairs(s.rows) do rowsInfo[#rowsInfo + 1] = (r.mine and "моя" or (r.opp and "противник" or "чужая")) .. ":«" .. r.text .. "»" end
 	if #rowsInfo > 0 then lines[#lines + 1] = "Строки из букв: " .. table.concat(rowsInfo, "  ") end
 	if s.stat.hidden > 0 then
 		lines[#lines + 1] = "Скрытые буквы:"
