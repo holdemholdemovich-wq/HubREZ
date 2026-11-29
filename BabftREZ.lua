@@ -14,6 +14,11 @@ local camera = workspace.CurrentCamera or workspace:WaitForChild("Camera")
 
 local cfg = { AutoFarm = false, ClaimChest = true }
 
+-- повторный запуск: полностью выгружаем старую копию (иначе её автофарм продолжит работать)
+local genv0 = (getgenv and getgenv()) or _G
+if typeof(genv0["BabftREZ_Unload"]) == "function" then pcall(genv0["BabftREZ_Unload"]) end
+genv0["BabftREZ_Unload"] = nil
+
 ---------------------------------------------------------------- Тема и помощники
 local C = {
 	bg = Color3.fromRGB(14, 14, 22), bg2 = Color3.fromRGB(24, 18, 42),
@@ -698,7 +703,7 @@ cleanups[#cleanups + 1] = function()
 	session.running = false
 end
 
----------------------------------------------------------------- QUESTS (логика из BbaftoREZ)
+---------------------------------------------------------------- QUESTS
 local function GetZone() return workspace[player.TeamColor.Name .. "Zone"] end
 local function GetQuest() return GetZone():WaitForChild("Quest") end
 
@@ -822,7 +827,7 @@ local function completeQuests()
 	end
 end
 
----------------------------------------------------------------- BUILDING: копирование баз (логика из BbaftoREZ)
+---------------------------------------------------------------- BUILDING: копирование баз
 local usedList = {}
 local ignoreAnchored = true
 local clipboard, selectedBase = nil, nil
@@ -1324,8 +1329,14 @@ local function setHidden(v)
 end
 makeDraggable(bubble, bubble, function() setHidden(false) end)
 bubbleBtn.MouseButton1Click:Connect(function() setHidden(true) end)
+genv0["BabftREZ_Unload"] = function()
+	for _, f in ipairs(cleanups) do pcall(f) end
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	pcall(function() gui:Destroy() end)
+end
 closeBtn.MouseButton1Click:Connect(function()
 	for _, f in ipairs(cleanups) do pcall(f) end
+	genv0["BabftREZ_Unload"] = nil
 	for _, c in ipairs(conns) do c:Disconnect() end
 	TweenService:Create(win, TI, { GroupTransparency = 1 }):Play()
 	bubble.Visible = false

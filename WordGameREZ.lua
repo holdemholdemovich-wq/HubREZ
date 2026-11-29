@@ -1,9 +1,12 @@
--- WordGameREZ — меню для Word Game [RU]: Auto-Win (сам отвечает словами на нужную букву, нажимая экранные клавиши).
+-- WordGameREZ v2.0 — меню для Word Game [RU]: Auto-Win + чистые подсказки (одно слово) + режимы слов + самообучение.
 -- Запускать в исполнителе (Delta и др.) внутри игры. Телефон + ПК.
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local TextService = game:GetService("TextService")
 
 local player = Players.LocalPlayer
 local camera = workspace.CurrentCamera or workspace:WaitForChild("Camera")
@@ -16,13 +19,45 @@ genv.WordGameREZ_Unload = nil
 local GITHUB_RAW = "https://raw.githubusercontent.com/holdemholdemovich-wq/HubREZ/main/"
 local WORDS_FILE = "words/ru_words.txt" -- словарь: одно слово в строке, русские существительные/слова
 
+local VERSION = "2.0"
 local Settings = {
 	AutoWin = false,
 	Delay = 150,       -- пауза между нажатиями клавиш (мс)
 	ThinkTime = 800,   -- пауза перед началом ответа (мс)
-	Hints = false,     -- подсказки со словами для игрока
+	Hints = false,     -- подсказка с одним словом для игрока
 	WatchWorld = true, -- читать слова противника с экрана и из мира
+	Mode = 1,          -- режим слов: 1 умный, 2 короткие, 3 случайные
+	Humanize = true,   -- «живые» паузы: небольшой случайный разброс
 }
+
+-- настройки запоминаются между запусками (AutoWin сознательно не сохраняется)
+local SETTINGS_FILE = "WordGameREZ_settings.json"
+local SAVE_KEYS = { "Delay", "ThinkTime", "Hints", "WatchWorld", "Mode", "Humanize" }
+pcall(function()
+	if isfile and isfile(SETTINGS_FILE) then
+		local d = HttpService:JSONDecode(readfile(SETTINGS_FILE))
+		if typeof(d) == "table" then
+			for _, k in ipairs(SAVE_KEYS) do
+				if d[k] ~= nil and typeof(d[k]) == typeof(Settings[k]) then Settings[k] = d[k] end
+			end
+		end
+	end
+end)
+if Settings.Mode < 1 or Settings.Mode > 3 then Settings.Mode = 1 end
+local saveQueued = false
+local function saveSettings()
+	if saveQueued then return end
+	saveQueued = true
+	task.delay(1, function()
+		saveQueued = false
+		pcall(function()
+			if not writefile then return end
+			local d = {}
+			for _, k in ipairs(SAVE_KEYS) do d[k] = Settings[k] end
+			writefile(SETTINGS_FILE, HttpService:JSONEncode(d))
+		end)
+	end)
+end
 
 ---------------------------------------------------------------- Помощники
 local C = {
@@ -63,10 +98,26 @@ end
 
 local function makeDraggable(handle, target, onTap)
 	local dragging, moved, startPos, startMouse, dragInput = false, false, nil, nil, nil
+	local goal, cur = Vector2.zero, Vector2.zero
+	local follow = nil
+	local function stopFollow() if follow then follow:Disconnect() follow = nil end end
+	local function startFollow()
+		if follow then return end
+		follow = RunService.RenderStepped:Connect(function(dt)
+			if not target.Parent then stopFollow() return end
+			cur = cur:Lerp(goal, 1 - math.exp(-dt * 24))
+			local settled = not dragging and (goal - cur).Magnitude < 0.5
+			if settled then cur = goal end
+			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + cur.X, startPos.Y.Scale, startPos.Y.Offset + cur.Y)
+			if settled then stopFollow() end
+		end)
+	end
 	handle.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging, moved, dragInput = true, false, input
+			stopFollow()
 			startMouse, startPos = input.Position, target.Position
+			cur, goal = Vector2.zero, Vector2.zero
 			input.Changed:Connect(function()
 				if input.UserInputState == Enum.UserInputState.End then
 					dragging = false
@@ -80,7 +131,7 @@ local function makeDraggable(handle, target, onTap)
 		if dragging and mine then
 			local d = input.Position - startMouse
 			if d.Magnitude > 6 then moved = true end
-			if moved then target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y) end
+			if moved then goal = Vector2.new(d.X, d.Y) startFollow() end
 		end
 	end))
 end
@@ -90,6 +141,14 @@ local function lowerRu(s)
 	local out = {}
 	for _, cp in utf8.codes(s) do
 		if cp >= 0x410 and cp <= 0x42F then cp += 32 elseif cp == 0x401 then cp = 0x451 end
+		out[#out + 1] = utf8.char(cp)
+	end
+	return table.concat(out)
+end
+local function upperRu(s)
+	local out = {}
+	for _, cp in utf8.codes(s) do
+		if cp >= 0x430 and cp <= 0x44F then cp -= 32 elseif cp == 0x451 then cp = 0x401 end
 		out[#out + 1] = utf8.char(cp)
 	end
 	return table.concat(out)
@@ -175,7 +234,35 @@ local usedN, seenCount = 0, 0
 local lastResetText = "ещё не сбрасывалась"
 local onReset = function() end
 
+-- слова, которые игра сама назвала несуществующими: запоминаются навсегда (файл), чтобы больше не предлагать
+local permBad, permBadN = {}, 0
+local BAD_FILE = "WordGameREZ_bad.txt"
+pcall(function()
+	if isfile and isfile(BAD_FILE) then
+		for w in readfile(BAD_FILE):gmatch("[^\r\n]+") do
+			if not permBad[w] then permBad[w] = true permBadN += 1 end
+		end
+	end
+end)
+local function savePermBad()
+	pcall(function()
+		if not writefile then return end
+		local t = {}
+		for w in pairs(permBad) do t[#t + 1] = w end
+		writefile(BAD_FILE, table.concat(t, "\n"))
+	end)
+end
+local stats = { ok = 0, fail = 0 }
+local function jit(ms) -- «живая» пауза: разброс ±30%
+	if Settings.Humanize then return ms * (0.7 + math.random() * 0.6) end
+	return ms
+end
+
 local function mk(w) return (w:gsub("ё", "е")) end -- е и ё считаем одной буквой
+local function addPermBad(w)
+	local k = mk(w)
+	if not permBad[k] then permBad[k] = true permBadN += 1 savePermBad() end
+end
 local function markUsed(w)
 	local k = mk(w)
 	if used[k] then return false end
@@ -183,7 +270,7 @@ local function markUsed(w)
 	usedN += 1
 	return true
 end
-local function isUsed(w) local k = mk(w) return used[k] or bad[k] end
+local function isUsed(w) local k = mk(w) return used[k] or bad[k] or permBad[k] end
 local function resetMemory(reason)
 	used, bad, usedN, seenCount = {}, {}, 0, 0
 	lastResetText = os.date("%H:%M:%S") .. " — " .. reason
@@ -458,9 +545,26 @@ local function freeCount(letter)
 end
 
 -- сначала слова с самыми трудными окончаниями (разными), когда они кончились — следующий уровень, потом любые
+local MODES = { "Умный", "Короткие", "Случайные" }
+local MODE_DESC = { "Трудные окончания в приоритете", "Быстрее набирать", "Любые слова наугад" }
 local function chooseWords(L, n)
 	local res, list = {}, byLetter[L]
 	if not list then return res end
+	if Settings.Mode ~= 1 then
+		local pool = {}
+		local short = Settings.Mode == 2
+		for _, w in ipairs(list) do
+			if not isUsed(w) then pool[#pool + 1] = { w = w, k = short and ((utf8.len(w) or 0) + math.random()) or math.random() } end
+		end
+		for _ = 1, n do
+			local bi
+			for i, it in ipairs(pool) do if not bi or it.k < pool[bi].k then bi = i end end
+			if not bi then break end
+			res[#res + 1] = pool[bi].w
+			table.remove(pool, bi)
+		end
+		return res
+	end
 	local buckets, tierEnds = {}, { {}, {}, {} }
 	for _, w in ipairs(list) do
 		if not isUsed(w) then
@@ -543,7 +647,7 @@ local function typeWord(w, s0)
 		if good then
 			if not methodOk then log("способ нажатия: " .. METHODS[method]) end
 			methodOk, fails = true, 0
-			task.wait(Settings.Delay / 1000)
+			task.wait(jit(Settings.Delay) / 1000)
 		else
 			fails += 1
 			if not methodOk then
@@ -563,12 +667,19 @@ local function isErrText(t)
 	for _, p in ipairs(ERR) do if t:find(p, 1, true) then return true end end
 	return false
 end
+-- «слова нет в словаре игры» (а не «уже было»): такое слово можно выкинуть навсегда
+local UNKNOWN = { "нет такого", "не найден", "не существует", "нет в словаре", "неизвестн" }
+local function isUnknownText(t)
+	for _, p in ipairs(UNKNOWN) do if t:find(p, 1, true) then return true end end
+	return false
+end
 
 -- один ход: слово → Ввод → если не засчитали, другое слово на ту же букву
-local function playTurn(L, s)
+-- first — слово, с которого начать (из подсказки); manual — ход по кнопке ▶, а не Auto-Win
+local function playTurn(L, s, first, manual)
 	for attempt = 1, 6 do
-		if not alive or not Settings.AutoWin then return "stopped" end
-		local w = pickWord(L)
+		if not alive or (not manual and not Settings.AutoWin) then return "stopped" end
+		local w = (attempt == 1 and first and not isUsed(first)) and first or pickWord(L)
 		if not w then
 			status("Нет подходящих слов на «" .. L .. "»", C.red)
 			log("нет слов на «" .. L .. "»")
@@ -586,26 +697,34 @@ local function playTurn(L, s)
 		s = res
 		local before = s.texts
 		tapWith(s.enter, method)
-		local t0, rejected, changed, last = tick(), false, false, nil
+		local t0, rejected, changed, last, errTxt = tick(), false, false, nil, nil
 		while tick() - t0 < 2.6 do
 			task.wait(0.15)
 			local sk, ns = pcall(scan)
 			if sk then
 				last = ns
 				for t in pairs(ns.texts) do
-					if not before[t] and not isErrText(t) and #t < 60 then log("новый текст: " .. t) end
-					if not before[t] and isErrText(t) then rejected = true log("ошибка: " .. t) end
+					if not before[t] then
+						if isErrText(t) then rejected, errTxt = true, t log("ошибка: " .. t)
+						elseif #t < 60 and not t:find("%d") then log("новый текст: " .. t) end
+					end
 				end
 				if rejected then break end
 				if ns.row ~= w then changed = true break end
 			end
 		end
 		if changed and not rejected then
+			stats.ok += 1
 			log("засчитано: " .. w)
 			status("Засчитано: " .. w .. ". Жду противника…", C.green)
 			return "ok"
 		end
+		stats.fail += 1
 		bad[mk(w)] = true
+		if rejected and errTxt and isUnknownText(errTxt) then
+			addPermBad(w)
+			log("слова «" .. w .. "» нет в игре — выучил, больше не предложу")
+		end
 		log("не засчитано: " .. w)
 		status("Не засчитано: " .. w .. " — пробую другое", C.gold)
 		s = last or scan()
@@ -628,33 +747,61 @@ end
 if player.Character then task.spawn(hookChar, player.Character) end
 track(player.CharacterAdded:Connect(function(c) resetMemory("респавн") task.spawn(hookChar, c) end))
 
--- подсказки: слова, которые можно написать самому
-local hintKeyCache, hintWords, hintShown = nil, {}, nil
+-- подсказка: ОДНО слово (тап по плашке — следующее, ▶ — напечатать его самому)
+local hintLetter, hintList, hintIdx, hintWordCur = nil, {}, 0, nil
+local hintShown = nil
+local function nextHint(L)
+	hintIdx += 1
+	if hintIdx > #hintList then hintList, hintIdx = chooseWords(L, 6), 1 end
+	return hintList[hintIdx]
+end
 local function updateHints(s, kb)
-	local text = ""
+	local text, kind = "", ""
 	if Settings.Hints then
 		if s.picker then
-			local list = {}
-			for _, c in ipairs(s.picker) do list[#list + 1] = { l = c.letter, n = freeCount(c.letter) } end
-			table.sort(list, function(a, b) return a.n > b.n end)
-			local t = {}
-			for i = 1, math.min(3, #list) do t[#t + 1] = "«" .. list[i].l .. "»" end
-			text = "Начни с буквы: " .. table.concat(t, ", ")
-		elseif kb and (utf8.len(s.row) or 0) == 1 then
-			local key = s.row .. "|" .. usedN
-			if key ~= hintKeyCache then hintKeyCache, hintWords = key, chooseWords(s.row, 3) end
-			if #hintWords > 0 then
-				local t = {}
-				for _, w in ipairs(hintWords) do t[#t + 1] = w .. " →" .. (endOf[w] or "?") end
-				text = "На «" .. s.row .. "»:  " .. table.concat(t, "  ·  ")
-			else
-				text = "На «" .. s.row .. "» слов не осталось"
+			local best, bn = nil, -1
+			for _, c in ipairs(s.picker) do
+				local n = freeCount(c.letter)
+				if n > bn then best, bn = c.letter, n end
 			end
+			if best then text, kind = upperRu(best), "letter" end
+			hintLetter, hintWordCur = nil, nil
+		elseif kb and (utf8.len(s.row) or 0) == 1 then
+			local L = s.row
+			if L ~= hintLetter then
+				hintLetter, hintList, hintIdx = L, chooseWords(L, 6), 0
+				hintWordCur = nextHint(L)
+			elseif not hintWordCur or isUsed(hintWordCur) then
+				hintWordCur = nextHint(L)
+			end
+			if hintWordCur then text, kind = hintWordCur, "word" else text, kind = "слов нет", "none" end
 		else
-			text = kb and "Жду ход…" or "Сядь за стол к игроку"
+			hintLetter, hintWordCur = nil, nil
 		end
 	end
-	if text ~= hintShown then hintShown = text onHint(text) end
+	local sig = kind .. "|" .. text
+	if sig ~= hintShown then hintShown = sig onHint(text, kind) end
+end
+local function hintNext()
+	if not hintLetter then return end
+	hintWordCur = nextHint(hintLetter)
+	hintShown = nil
+	if hintWordCur then hintShown = "word|" .. hintWordCur onHint(hintWordCur, "word") end
+end
+-- напечатать подсказанное слово самому (без Auto-Win)
+local function typeHint()
+	local w, L = hintWordCur, hintLetter
+	if busy or not w or not L then return end
+	busy = true
+	task.spawn(function()
+		local ok, err = pcall(function()
+			local s = scan()
+			if s.nKeys < 20 or not s.enter then status("Нет клавиатуры — сядь за стол", C.gold) return end
+			playTurn(L, s, w, true)
+		end)
+		if not ok then status("Ошибка: " .. tostring(err):sub(1, 60), C.red) end
+		busy = false
+	end)
 end
 
 -- выбор стартовой буквы: одна из букв, на которые больше всего неиспользованных слов
@@ -671,7 +818,7 @@ task.spawn(function()
 	local pickerActive, lastPick = false, 0
 	local trackPG = makeTracker()
 	while alive do
-		task.wait(0.4)
+		task.wait((Settings.AutoWin or Settings.Hints) and 0.35 or 0.8)
 		local ok, err = pcall(function()
 			local s = scan()
 			if Settings.WatchWorld then trackPG(s.rows) end
@@ -701,7 +848,7 @@ task.spawn(function()
 					busy = true
 					lastPick = tick()
 					status("Выбираю стартовую букву…")
-					task.wait(Settings.ThinkTime / 1000)
+					task.wait(jit(Settings.ThinkTime) / 1000)
 					local c = chooseStartLetter(s)
 					log("выбираю стартовую букву «" .. c.letter .. "»")
 					for _ = 1, 5 do
@@ -735,7 +882,7 @@ task.spawn(function()
 			busy = true
 			status("Моя буква «" .. L .. "» — отвечаю…")
 			log("мой ход, буква «" .. L .. "»")
-			task.wait(Settings.ThinkTime / 1000)
+			task.wait(jit(Settings.ThinkTime) / 1000)
 			local res = playTurn(L, scan())
 			turn.lastL, turn.lastDone, turn.waitChange = L, tick(), (res ~= "stopped")
 			busy = false
@@ -831,7 +978,7 @@ local title = label(header, '<font color="#c084fc">WordGame</font>REZ', 18, C.tx
 title.Position, title.Size = UDim2.fromOffset(54, 6), UDim2.new(0.6, 0, 0, 24)
 local logo = new("ImageLabel", { Size = UDim2.fromOffset(34, 34), Position = UDim2.fromOffset(12, 8), BackgroundTransparency = 1, Image = "", ScaleType = Enum.ScaleType.Fit }, header)
 applyAsset(logo, "gameimages/logo.png")
-local sub = label(header, "Word Game [RU]  ·  mobile + PC", 11, C.mut, false)
+local sub = label(header, "Word Game [RU]  ·  v" .. VERSION .. "  ·  mobile + PC", 11, C.mut, false)
 sub.Position, sub.Size = UDim2.fromOffset(54, 28), UDim2.new(0.6, 0, 0, 16)
 new("Frame", { Position = UDim2.new(0, 0, 1, -1), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.line, BorderSizePixel = 0 }, header)
 
@@ -931,7 +1078,7 @@ local function newToggle(parent, text, subtext, key, onChange)
 			BackgroundColor3 = state and Color3.new(1, 1, 1) or Color3.fromRGB(154, 154, 181) }):Play()
 	end
 	render(false)
-	sw.MouseButton1Click:Connect(function() state = not state Settings[key] = state render(true) if onChange then onChange(state) end end)
+	sw.MouseButton1Click:Connect(function() state = not state Settings[key] = state render(true) saveSettings() if onChange then onChange(state) end end)
 	return row
 end
 
@@ -957,25 +1104,26 @@ local function newSlider(parent, text, key, min, max, suffix)
 		knob.Position = UDim2.new(a, 0, 0.5, 0)
 		v.Text = tostring(Settings[key]) .. suffix
 	end
-	local dragging = false
+	local dragging, dragInput = false, nil
 	local sf = parent:FindFirstAncestorOfClass("ScrollingFrame") or parent
 	local function setX(x)
 		local a = math.clamp((x - trackF.AbsolutePosition.X) / trackF.AbsoluteSize.X, 0, 1)
 		Settings[key] = math.floor((min + (max - min) * a) / 10 + 0.5) * 10
 		render()
+		saveSettings()
 	end
 	hit.InputBegan:Connect(function(i)
 		if isPress(i) then
-			dragging = true
+			dragging, dragInput = true, i
 			if sf:IsA("ScrollingFrame") then sf.ScrollingEnabled = false end
 			setX(i.Position.X)
 		end
 	end)
 	track(UserInputService.InputChanged:Connect(function(i)
-		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then setX(i.Position.X) end
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or (i.UserInputType == Enum.UserInputType.Touch and i == dragInput)) then setX(i.Position.X) end
 	end))
 	track(UserInputService.InputEnded:Connect(function(i)
-		if dragging and isPress(i) then
+		if dragging and isPress(i) and (i.UserInputType ~= Enum.UserInputType.Touch or i == dragInput) then
 			dragging = false
 			if sf:IsA("ScrollingFrame") then sf.ScrollingEnabled = true end
 		end
@@ -990,35 +1138,52 @@ local debugPage = newPage("Debug")
 newTab("Main", "Main")
 newTab("Debug", "Debug")
 
--- плавающая плашка с подсказкой (видна и когда меню свёрнуто)
-local hudFrame = new("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 108), Size = UDim2.fromOffset(380, 36), BackgroundColor3 = C.bg,
-	BackgroundTransparency = 0.12, BorderSizePixel = 0, Visible = false, ZIndex = 20 }, gui)
-corner(hudFrame, 12) stroke(hudFrame, C.acc, 1.5, 0.2)
-local hudLabel = label(hudFrame, "", 13, C.txt, true)
-hudLabel.Position, hudLabel.Size, hudLabel.TextXAlignment, hudLabel.ZIndex = UDim2.fromOffset(10, 0), UDim2.new(1, -20, 1, 0), Enum.TextXAlignment.Center, 21
+-- плавающая плашка с подсказкой: только слово. Тап — другое слово, ▶ — напечатать, тянуть — переместить
+local hudFrame = new("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 64), Size = UDim2.fromOffset(200, 44),
+	BackgroundColor3 = C.bg, BackgroundTransparency = 0.12, BorderSizePixel = 0, Visible = false, ZIndex = 20 }, gui)
+corner(hudFrame, 22) stroke(hudFrame, C.acc, 1.5, 0.25)
+local hudWord = new("TextButton", { Size = UDim2.new(1, -50, 1, 0), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, ZIndex = 21 }, hudFrame)
+local hudLabel = label(hudWord, "", 20, C.txt, true)
+hudLabel.Size, hudLabel.TextXAlignment, hudLabel.ZIndex = UDim2.fromScale(1, 1), Enum.TextXAlignment.Center, 22
 hudLabel.TextTruncate = Enum.TextTruncate.AtEnd
+local hudGo = new("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(34, 34), Text = "▶",
+	TextSize = 14, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.acc, AutoButtonColor = false, ZIndex = 22 }, hudFrame)
+corner(hudGo, 17)
+hudGo.MouseButton1Click:Connect(function() typeHint() end)
+makeDraggable(hudWord, hudFrame, function() hintNext() end)
 local hudScale = new("UIScale", {}, hudFrame)
-local function updHud() hudScale.Scale = math.clamp(camera.ViewportSize.X * 0.92 / 400, 0.5, 1) end
+local function updHud() hudScale.Scale = math.clamp(camera.ViewportSize.X * 0.92 / 400, 0.6, 1) end
 updHud()
 track(camera:GetPropertyChangedSignal("ViewportSize"):Connect(updHud))
+local function setHud(text, kind)
+	if not Settings.Hints or text == "" then hudFrame.Visible = false return end
+	local rich
+	if kind == "word" then
+		local f = firstLetter(text)
+		rich = '<font color="#c084fc">' .. f .. '</font>' .. text:sub(#f + 1)
+	elseif kind == "letter" then
+		rich = '<font color="#80809c" size="13">начни с  </font>' .. text
+	else
+		rich = '<font color="#ef4444">' .. text .. '</font>'
+	end
+	hudLabel.Text = rich
+	hudGo.Visible = (kind == "word")
+	local w = 120
+	pcall(function() w = TextService:GetTextSize(kind == "letter" and ("начни с  " .. text) or text, 20, Enum.Font.GothamBold, Vector2.new(1000, 50)).X end)
+	local total = math.clamp(w + 28 + (kind == "word" and 50 or 0), 120, 400)
+	hudWord.Size = UDim2.new(1, kind == "word" and -50 or 0, 1, 0)
+	local was = hudFrame.Visible
+	hudFrame.Visible = true
+	if was then TweenService:Create(hudFrame, TI, { Size = UDim2.fromOffset(total, 44) }):Play() else hudFrame.Size = UDim2.fromOffset(total, 44) end
+end
 
 -- MAIN: подсказки и память слов
 section(mainPage, "MAIN")
-local hintCard
-newToggle(mainPage, "Подсказки", "Слова, которые можно написать самому", "Hints", function(on)
-	hintCard.Visible = on
+newToggle(mainPage, "Подсказка", "Одно слово на твоём ходу: тап — другое, ▶ — напечатать", "Hints", function(on)
+	hintShown = nil
 	if not on then hudFrame.Visible = false end
 end)
-hintCard = card(mainPage, 62)
-hintCard.Visible = Settings.Hints
-local hintLabel = label(hintCard, "Подсказка появится на твоём ходу", 13, C.txt, true)
-hintLabel.Position, hintLabel.Size = UDim2.fromOffset(14, 4), UDim2.new(1, -28, 1, -8)
-hintLabel.TextWrapped = true
-onHint = function(text)
-	hintLabel.Text = text ~= "" and text or "Подсказка появится на твоём ходу"
-	hudLabel.Text = text
-	hudFrame.Visible = Settings.Hints and text ~= ""
-end
+onHint = function(text, kind) setHud(text, kind) end
 
 local memCard = card(mainPage, 62)
 local memLabel = label(memCard, "В памяти слов: 0", 13, C.txt, true)
@@ -1042,10 +1207,31 @@ end
 -- AUTO-WIN
 section(mainPage, "AUTO-WIN")
 newToggle(mainPage, "Auto-Win", "Сам выбирает букву и отвечает словами", "AutoWin")
+do
+	local mc = card(mainPage, 54)
+	local mT = label(mc, "Режим слов", 14, C.txt, true)
+	mT.Position, mT.Size = UDim2.fromOffset(14, 9), UDim2.new(1, -130, 0, 18)
+	local mS = label(mc, MODE_DESC[Settings.Mode], 12, C.mut, false)
+	mS.Position, mS.Size, mS.TextTruncate = UDim2.fromOffset(14, 28), UDim2.new(1, -130, 0, 16), Enum.TextTruncate.AtEnd
+	local mB = new("TextButton", { Size = UDim2.fromOffset(104, 30), Position = UDim2.new(1, -118, 0.5, -15), Text = MODES[Settings.Mode], TextColor3 = C.txt,
+		Font = Enum.Font.GothamBold, TextSize = 12, BackgroundColor3 = C.acc, AutoButtonColor = false }, mc)
+	corner(mB, 9)
+	mB.MouseButton1Click:Connect(function()
+		Settings.Mode = Settings.Mode % #MODES + 1
+		mB.Text, mS.Text = MODES[Settings.Mode], MODE_DESC[Settings.Mode]
+		hintLetter, hintShown = nil, nil -- подсказка пересчитается под новый режим
+		saveSettings()
+	end)
+end
 newSlider(mainPage, "Скорость нажатий (пауза)", "Delay", 20, 600, " мс")
 newSlider(mainPage, "Пауза перед ответом", "ThinkTime", 0, 4000, " мс")
+newToggle(mainPage, "Живые паузы", "Небольшой случайный разброс времени", "Humanize")
 newToggle(mainPage, "Следить за словами", "Запоминать слова противника", "WatchWorld")
 section(mainPage, "СОСТОЯНИЕ")
+local scoreCard = card(mainPage, 50)
+local scoreLabel = label(scoreCard, "", 12, C.txt, true)
+scoreLabel.Position, scoreLabel.Size = UDim2.fromOffset(14, 4), UDim2.new(1, -28, 1, -8)
+scoreLabel.TextWrapped = true
 local kbCard = card(mainPage, 50)
 local kbLabel = label(kbCard, "Клавиатура: ищу…", 12, C.mut, false)
 kbLabel.Position, kbLabel.Size = UDim2.fromOffset(14, 4), UDim2.new(1, -28, 1, -8)
@@ -1060,6 +1246,7 @@ status = function(text, color)
 end
 onScan = function(s, kb)
 	memLabel.Text = string.format("В памяти слов: %d  (слов противника: %d)", usedN, seenCount)
+	scoreLabel.Text = string.format("Засчитано: %d  ·  отказов: %d  ·  выучено лишних слов: %d", stats.ok, stats.fail, permBadN)
 	if s.picker then
 		kbLabel.Text = "Окно выбора стартовой буквы: " .. #s.picker .. " кнопок"
 		kbLabel.TextColor3 = C.gold
@@ -1127,6 +1314,20 @@ local resetBtn = new("TextButton", { Text = "Сброс", TextSize = 13, Font = 
 corner(resetBtn, 9)
 resetBtn.MouseButton1Click:Connect(function() resetMemory("вручную") end)
 
+local pbCard = card(debugPage, 54)
+local pbT = label(pbCard, "Выученные отказы", 14, C.txt, true)
+pbT.Position, pbT.Size = UDim2.fromOffset(14, 9), UDim2.new(1, -110, 0, 18)
+local pbS = label(pbCard, "Слова, которых нет в игре (файл)", 12, C.mut, false)
+pbS.Position, pbS.Size = UDim2.fromOffset(14, 28), UDim2.new(1, -110, 0, 16)
+local pbBtn = new("TextButton", { Text = "Очистить", TextSize = 12, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.red, AutoButtonColor = false,
+	Size = UDim2.fromOffset(80, 30), Position = UDim2.new(1, -94, 0.5, -15) }, pbCard)
+corner(pbBtn, 9)
+pbBtn.MouseButton1Click:Connect(function()
+	permBad, permBadN = {}, 0
+	savePermBad()
+	log("выученные отказы очищены")
+end)
+
 section(debugPage, "ЖУРНАЛ")
 local logCard = card(debugPage, 230)
 local logLabel = label(logCard, "", 11, C.mut, false)
@@ -1185,6 +1386,7 @@ bubbleBtn.MouseButton1Click:Connect(function() setHidden(true) end)
 local function unload()
 	alive = false
 	Settings.AutoWin = false
+	if genv.WordGameREZ_Unload == unload then genv.WordGameREZ_Unload = nil end
 	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
 	pcall(function() gui:Destroy() end)
 end
