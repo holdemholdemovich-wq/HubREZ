@@ -1,0 +1,799 @@
+-- TowerOfHellREZ v1.0 — меню для Tower of Hell: подъём на вершину, страховка от падения, подсветка опасных блоков, Player.
+-- Запускать в исполнителе (Delta и др.) внутри игры. Телефон + ПК.
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local CollectionService = game:GetService("CollectionService")
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera or workspace:WaitForChild("Camera")
+local pg = player:WaitForChild("PlayerGui")
+
+local genv = (getgenv and getgenv()) or _G
+if typeof(genv.TowerOfHellREZ_Unload) == "function" then pcall(genv.TowerOfHellREZ_Unload) end
+genv.TowerOfHellREZ_Unload = nil
+
+---------------------------------------------------------------- Настройки
+local GITHUB_RAW = "https://raw.githubusercontent.com/holdemholdemovich-wq/HubREZ/main/"
+local VERSION = "1.0"
+local Settings = {
+	-- Tower
+	SafetyDrop = 60, ClimbSpeed = 80, Safety = false, KillESP = false,
+	-- Player
+	Speed = false, SpeedValue = 50, Jump = false, JumpValue = 100, Fly = false, FlySpeed = 60,
+	Noclip = false, InfJump = false, Gravity = false, GravityValue = 80,
+}
+
+-- слайдеры и подсветка запоминаются между запусками (читерские переключатели — нет)
+local SETTINGS_FILE = "TowerOfHellREZ_settings.json"
+local SAVE_KEYS = { "SafetyDrop", "ClimbSpeed", "Safety", "KillESP", "SpeedValue", "JumpValue", "FlySpeed", "GravityValue" }
+pcall(function()
+	if isfile and isfile(SETTINGS_FILE) then
+		local d = HttpService:JSONDecode(readfile(SETTINGS_FILE))
+		if typeof(d) == "table" then
+			for _, k in ipairs(SAVE_KEYS) do
+				if d[k] ~= nil and typeof(d[k]) == typeof(Settings[k]) then Settings[k] = d[k] end
+			end
+		end
+	end
+end)
+local saveQueued = false
+local function saveSettings()
+	if saveQueued then return end
+	saveQueued = true
+	task.delay(1, function()
+		saveQueued = false
+		pcall(function()
+			if not writefile then return end
+			local d = {}
+			for _, k in ipairs(SAVE_KEYS) do d[k] = Settings[k] end
+			writefile(SETTINGS_FILE, HttpService:JSONEncode(d))
+		end)
+	end)
+end
+
+---------------------------------------------------------------- Помощники
+local C = {
+	bg = Color3.fromRGB(14, 14, 22), bg2 = Color3.fromRGB(24, 18, 42), card = Color3.fromRGB(23, 23, 36),
+	line = Color3.fromRGB(40, 40, 62), txt = Color3.fromRGB(235, 235, 247), mut = Color3.fromRGB(128, 128, 158),
+	acc = Color3.fromRGB(139, 92, 246), acc2 = Color3.fromRGB(192, 132, 252), off = Color3.fromRGB(44, 44, 66),
+	green = Color3.fromRGB(34, 197, 94), red = Color3.fromRGB(239, 68, 68), gold = Color3.fromRGB(250, 204, 21),
+}
+local TI = TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local conns = {}
+local function track(c) conns[#conns + 1] = c return c end
+local alive = true
+
+local function new(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do o[k] = v end
+	o.Parent = parent
+	return o
+end
+local function corner(o, r) return new("UICorner", { CornerRadius = UDim.new(0, r) }, o) end
+local function stroke(o, color, t, tr)
+	return new("UIStroke", { Color = color, Thickness = t or 1, Transparency = tr or 0, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o)
+end
+local function label(parent, text, size, color, bold)
+	return new("TextLabel", { BackgroundTransparency = 1, Text = text, TextSize = size, TextColor3 = color,
+		Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left, RichText = true }, parent)
+end
+
+local function applyAsset(img, rel, onOk)
+	task.spawn(function()
+		local ok, a = pcall(function()
+			local path = "HubREZ_" .. rel:gsub("[/\\]", "_")
+			if not (isfile and isfile(path)) then writefile(path, game:HttpGet(GITHUB_RAW .. rel)) end
+			return (getcustomasset or getsynasset)(path)
+		end)
+		if ok and a and img.Parent then img.Image = a if onOk then onOk() end end
+	end)
+end
+
+local function makeDraggable(handle, target, onTap)
+	local dragging, moved, startPos, startMouse, dragInput = false, false, nil, nil, nil
+	local goal, cur = Vector2.zero, Vector2.zero
+	local follow = nil
+	local function stopFollow() if follow then follow:Disconnect() follow = nil end end
+	local function startFollow()
+		if follow then return end
+		follow = RunService.RenderStepped:Connect(function(dt)
+			if not target.Parent then stopFollow() return end
+			cur = cur:Lerp(goal, 1 - math.exp(-dt * 24))
+			local settled = not dragging and (goal - cur).Magnitude < 0.5
+			if settled then cur = goal end
+			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + cur.X, startPos.Y.Scale, startPos.Y.Offset + cur.Y)
+			if settled then stopFollow() end
+		end)
+	end
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging, moved, dragInput = true, false, input
+			stopFollow()
+			startMouse, startPos = input.Position, target.Position
+			cur, goal = Vector2.zero, Vector2.zero
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+					if not moved and onTap then onTap() end
+				end
+			end)
+		end
+	end)
+	track(UserInputService.InputChanged:Connect(function(input)
+		local mine = input.UserInputType == Enum.UserInputType.MouseMovement or (input.UserInputType == Enum.UserInputType.Touch and input == dragInput)
+		if dragging and mine then
+			local d = input.Position - startMouse
+			if d.Magnitude > 6 then moved = true end
+			if moved then goal = Vector2.new(d.X, d.Y) startFollow() end
+		end
+	end))
+end
+
+
+---------------------------------------------------------------- GUI (как у остальных меню REZ)
+local WIN_W, WIN_H, HEADER_H = 540, 370, 50
+local GUI_NAME = "TowerOfHellREZ"
+local function isPress(i) return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch end
+local order = 0
+local function nextOrder() order += 1 return order end
+local function gradient(obj, c1, c2, rot) return new("UIGradient", { Color = ColorSequence.new(c1, c2), Rotation = rot or 0 }, obj) end
+
+local function containers()
+	local list = {}
+	pcall(function() if gethui then list[#list + 1] = gethui() end end)
+	pcall(function() list[#list + 1] = game:GetService("CoreGui") end)
+	list[#list + 1] = pg
+	return list
+end
+for _, c in ipairs(containers()) do pcall(function() local o = c:FindFirstChild(GUI_NAME) if o then o:Destroy() end end) end
+
+local gui = new("ScreenGui", { Name = GUI_NAME, ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999 }, nil)
+pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
+do
+	local ok = pcall(function() if gethui then gui.Parent = gethui() else error("x") end end)
+	if not (ok and gui.Parent) then
+		ok = pcall(function() gui.Parent = game:GetService("CoreGui") end)
+		if not (ok and gui.Parent) then gui.Parent = pg end
+	end
+end
+
+local root = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(WIN_W, WIN_H), BackgroundTransparency = 1 }, gui)
+local uiScale = new("UIScale", {}, root)
+local function updateScale()
+	local vp = camera.ViewportSize
+	uiScale.Scale = math.clamp(math.min(vp.X * 0.94 / WIN_W, vp.Y * 0.9 / WIN_H), 0.45, 1.15)
+end
+updateScale()
+track(camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale))
+
+local win = new("CanvasGroup", { Size = UDim2.fromOffset(WIN_W, WIN_H), BackgroundColor3 = C.bg, BorderSizePixel = 0, GroupTransparency = 1 }, root)
+corner(win, 16)
+local winBg = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 }, win)
+gradient(winBg, C.bg2, C.bg, 55)
+local winStroke = stroke(win, C.acc, 1.5, 0.35)
+gradient(winStroke, C.acc2, C.acc, 90)
+TweenService:Create(win, TweenInfo.new(0.4), { GroupTransparency = 0 }):Play()
+
+-- Заголовок
+local header = new("Frame", { Size = UDim2.new(1, 0, 0, HEADER_H), BackgroundTransparency = 1 }, win)
+local title = label(header, '<font color="#c084fc">TowerOfHell</font>REZ', 18, C.txt, true)
+title.Position, title.Size = UDim2.fromOffset(54, 6), UDim2.new(0.6, 0, 0, 24)
+local logo = new("ImageLabel", { Size = UDim2.fromOffset(34, 34), Position = UDim2.fromOffset(12, 8), BackgroundTransparency = 1, Image = "", ScaleType = Enum.ScaleType.Fit }, header)
+applyAsset(logo, "gameimages/logo.png")
+local sub = label(header, "Tower of Hell  ·  v" .. VERSION .. "  ·  mobile + PC", 11, C.mut, false)
+sub.Position, sub.Size = UDim2.fromOffset(54, 28), UDim2.new(0.6, 0, 0, 16)
+new("Frame", { Position = UDim2.new(0, 0, 1, -1), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.line, BorderSizePixel = 0 }, header)
+
+local function headerBtn(text, index, hover)
+	local b = new("TextButton", { Text = text, TextSize = 16, Font = Enum.Font.GothamBold, TextColor3 = C.txt, BackgroundColor3 = C.card, AutoButtonColor = false,
+		Size = UDim2.fromOffset(32, 32), Position = UDim2.new(1, -(12 + 38 * index + 32), 0.5, -16) }, header)
+	corner(b, 9) stroke(b, C.line, 1)
+	b.MouseEnter:Connect(function() TweenService:Create(b, TI, { BackgroundColor3 = hover }):Play() end)
+	b.MouseLeave:Connect(function() TweenService:Create(b, TI, { BackgroundColor3 = C.card }):Play() end)
+	return b
+end
+local closeBtn = headerBtn("×", 0, C.red)
+local bubbleBtn = headerBtn("–", 1, C.acc)
+local rollBtn = headerBtn("^", 2, C.acc)
+makeDraggable(header, root)
+
+-- Тело
+local body = new("Frame", { Position = UDim2.fromOffset(0, HEADER_H), Size = UDim2.new(1, 0, 1, -HEADER_H), BackgroundTransparency = 1 }, win)
+local side = new("Frame", { Size = UDim2.new(0, 132, 1, 0), BackgroundTransparency = 1 }, body)
+new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, side)
+new("UIPadding", { PaddingTop = UDim.new(0, 12), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, side)
+new("Frame", { Position = UDim2.new(0, 132, 0, 8), Size = UDim2.new(0, 1, 1, -16), BackgroundColor3 = C.line, BorderSizePixel = 0 }, body)
+local content = new("Frame", { Position = UDim2.fromOffset(133, 0), Size = UDim2.new(1, -133, 1, 0), BackgroundTransparency = 1 }, body)
+
+-- профиль игрока внизу сайдбара
+do
+	local pc = new("Frame", { Position = UDim2.new(0, 10, 1, -58), Size = UDim2.fromOffset(112, 48), BackgroundColor3 = C.card, BorderSizePixel = 0 }, body)
+	corner(pc, 12) stroke(pc, C.line, 1)
+	local av = new("ImageLabel", { Size = UDim2.fromOffset(34, 34), Position = UDim2.fromOffset(7, 7), BackgroundColor3 = C.bg, BorderSizePixel = 0,
+		Image = "rbxthumb://type=AvatarHeadShot&id=" .. player.UserId .. "&w=150&h=150" }, pc)
+	corner(av, 17)
+	local nm = label(pc, player.DisplayName, 12, C.txt, true)
+	nm.Position, nm.Size, nm.TextTruncate = UDim2.fromOffset(46, 8), UDim2.new(1, -50, 0, 16), Enum.TextTruncate.AtEnd
+	local un = label(pc, "@" .. player.Name, 10, C.mut, false)
+	un.Position, un.Size, un.TextTruncate = UDim2.fromOffset(46, 25), UDim2.new(1, -50, 0, 14), Enum.TextTruncate.AtEnd
+end
+
+
+-- Страницы / вкладки
+local pages, tabs = {}, {}
+local function newPage(name)
+	local p = new("ScrollingFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = C.acc,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Visible = false, ScrollingDirection = Enum.ScrollingDirection.Y }, content)
+	new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, p)
+	new("UIPadding", { PaddingTop = UDim.new(0, 12), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 14), PaddingBottom = UDim.new(0, 14) }, p)
+	pages[name] = p
+	return p
+end
+local function selectTab(name)
+	for n, p in pairs(pages) do p.Visible = (n == name) end
+	for n, t in pairs(tabs) do
+		local on = (n == name)
+		TweenService:Create(t.btn, TI, { BackgroundTransparency = on and 0.75 or 1, TextColor3 = on and C.txt or C.mut }):Play()
+		t.bar.Visible = on
+	end
+end
+local function newTab(name, text)
+	local b = new("TextButton", { Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = C.acc, BackgroundTransparency = 1, Text = text, TextColor3 = C.mut, TextSize = 14,
+		Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Left, AutoButtonColor = false, LayoutOrder = nextOrder() }, side)
+	corner(b, 10)
+	new("UIPadding", { PaddingLeft = UDim.new(0, 16) }, b)
+	local bar = new("Frame", { Size = UDim2.new(0, 3, 0.6, 0), Position = UDim2.new(0, -10, 0.2, 0), BackgroundColor3 = C.acc2, BorderSizePixel = 0, Visible = false }, b)
+	corner(bar, 2)
+	b.MouseButton1Click:Connect(function() selectTab(name) end)
+	tabs[name] = { btn = b, bar = bar }
+end
+
+-- Компоненты
+local function section(parent, text)
+	local l = label(parent, text, 11, C.mut, true)
+	l.Size, l.LayoutOrder = UDim2.new(1, 0, 0, 18), nextOrder()
+	return l
+end
+local function card(parent, h)
+	local f = new("Frame", { Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = C.card, BorderSizePixel = 0, LayoutOrder = nextOrder() }, parent)
+	corner(f, 12)
+	local st = stroke(f, C.line, 1)
+	f.MouseEnter:Connect(function() TweenService:Create(st, TI, { Color = C.acc }):Play() end)
+	f.MouseLeave:Connect(function() TweenService:Create(st, TI, { Color = C.line }):Play() end)
+	return f
+end
+
+local function newToggle(parent, text, subtext, key, onChange)
+	local row = card(parent, 54)
+	local t = label(row, text, 14, C.txt, true)
+	t.Position, t.Size = UDim2.fromOffset(14, 9), UDim2.new(1, -76, 0, 18)
+	local s = label(row, subtext, 12, C.mut, false)
+	s.Position, s.Size = UDim2.fromOffset(14, 28), UDim2.new(1, -76, 0, 16)
+	local sw = new("TextButton", { Size = UDim2.fromOffset(46, 26), Position = UDim2.new(1, -60, 0.5, -13), Text = "", AutoButtonColor = false, BackgroundColor3 = C.off }, row)
+	corner(sw, 13)
+	local knob = new("Frame", { Size = UDim2.fromOffset(20, 20), Position = UDim2.fromOffset(3, 3), BackgroundColor3 = Color3.fromRGB(154, 154, 181), BorderSizePixel = 0 }, sw)
+	corner(knob, 10)
+	local state = Settings[key]
+	local function render(anim)
+		local info = anim and TI or TweenInfo.new(0)
+		TweenService:Create(sw, info, { BackgroundColor3 = state and C.acc or C.off }):Play()
+		TweenService:Create(knob, info, { Position = state and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3),
+			BackgroundColor3 = state and Color3.new(1, 1, 1) or Color3.fromRGB(154, 154, 181) }):Play()
+	end
+	render(false)
+	sw.MouseButton1Click:Connect(function() state = not state Settings[key] = state render(true) saveSettings() if onChange then onChange(state) end end)
+	return row
+end
+
+local function newSlider(parent, text, key, min, max, suffix, step)
+	step = step or 10
+	local row = card(parent, 62)
+	local t = label(row, text, 14, C.txt, true)
+	t.Position, t.Size = UDim2.fromOffset(14, 8), UDim2.new(0.6, 0, 0, 18)
+	local v = label(row, "", 13, C.acc2, true)
+	v.TextXAlignment = Enum.TextXAlignment.Right
+	v.Position, v.Size = UDim2.new(0.5, 0, 0, 8), UDim2.new(0.5, -14, 0, 18)
+	local trackF = new("Frame", { Position = UDim2.new(0, 14, 0, 42), Size = UDim2.new(1, -28, 0, 6), BackgroundColor3 = C.off, BorderSizePixel = 0 }, row)
+	corner(trackF, 3)
+	local fill = new("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C.acc, BorderSizePixel = 0 }, trackF)
+	corner(fill, 3)
+	gradient(fill, C.acc, C.acc2)
+	local knob = new("Frame", { Size = UDim2.fromOffset(18, 18), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 0, 0.5, 0), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 2 }, trackF)
+	corner(knob, 9)
+	stroke(knob, C.acc, 2)
+	local hit = new("TextButton", { Position = UDim2.new(0, 0, 0, 28), Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Text = "", ZIndex = 3 }, row)
+	local function render()
+		local a = (Settings[key] - min) / (max - min)
+		fill.Size = UDim2.new(a, 0, 1, 0)
+		knob.Position = UDim2.new(a, 0, 0.5, 0)
+		v.Text = tostring(Settings[key]) .. suffix
+	end
+	local dragging, dragInput = false, nil
+	local sf = parent:FindFirstAncestorOfClass("ScrollingFrame") or parent
+	local function setX(x)
+		local a = math.clamp((x - trackF.AbsolutePosition.X) / trackF.AbsoluteSize.X, 0, 1)
+		Settings[key] = math.floor((min + (max - min) * a) / step + 0.5) * step
+		render()
+		saveSettings()
+	end
+	hit.InputBegan:Connect(function(i)
+		if isPress(i) then
+			dragging, dragInput = true, i
+			if sf:IsA("ScrollingFrame") then sf.ScrollingEnabled = false end
+			setX(i.Position.X)
+		end
+	end)
+	track(UserInputService.InputChanged:Connect(function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or (i.UserInputType == Enum.UserInputType.Touch and i == dragInput)) then setX(i.Position.X) end
+	end))
+	track(UserInputService.InputEnded:Connect(function(i)
+		if dragging and isPress(i) and (i.UserInputType ~= Enum.UserInputType.Touch or i == dragInput) then
+			dragging = false
+			if sf:IsA("ScrollingFrame") then sf.ScrollingEnabled = true end
+		end
+	end))
+	render()
+	return row
+end
+
+
+-- кнопка с действием справа
+local function newButton(parent, text, subtext, btnText, onClick)
+	local row = card(parent, 54)
+	local t = label(row, text, 14, C.txt, true)
+	t.Position, t.Size = UDim2.fromOffset(14, 9), UDim2.new(1, -124, 0, 18)
+	local s = label(row, subtext, 12, C.mut, false)
+	s.Position, s.Size, s.TextTruncate = UDim2.fromOffset(14, 28), UDim2.new(1, -124, 0, 16), Enum.TextTruncate.AtEnd
+	local b = new("TextButton", { Size = UDim2.fromOffset(96, 30), Position = UDim2.new(1, -110, 0.5, -15), Text = btnText, TextColor3 = Color3.new(1, 1, 1),
+		Font = Enum.Font.GothamBold, TextSize = 12, BackgroundColor3 = C.acc, AutoButtonColor = false }, row)
+	corner(b, 9)
+	b.MouseButton1Click:Connect(function() onClick(b) end)
+	return b
+end
+-- на секунду показать на кнопке короткое сообщение
+local function flash(btn, text)
+	local old = btn:GetAttribute("t") or btn.Text
+	btn:SetAttribute("t", old)
+	btn.Text = text
+	task.delay(1.6, function() if btn.Parent and btn.Text == text then btn.Text = old end end)
+end
+
+---------------------------------------------------------------- Движок: персонаж, скорость, прыжок, полёт, ноуклип
+local P = Settings
+local origGravity = workspace.Gravity
+local weak = { __mode = "k" }
+local origWalk, origJump, origUse, origCollide = setmetatable({}, weak), setmetatable({}, weak), setmetatable({}, weak), setmetatable({}, weak)
+local upHeld, downHeld = false, false
+local flyBV, flyBG, controls
+local flyBtns = {}
+local climb = { on = false, target = nil }
+
+local function getChar()
+	local ch = player.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+	return ch, hum, hrp
+end
+
+-- вектор движения игрока в системе камеры: работает и с WASD, и с джойстиком на телефоне
+local function findControls()
+	if controls then return end
+	pcall(function()
+		local ps = player:FindFirstChild("PlayerScripts")
+		local pm = ps and ps:FindFirstChild("PlayerModule")
+		if pm then controls = require(pm):GetControls() end
+	end)
+end
+local function getMoveVector(hum)
+	if controls then
+		local ok, v = pcall(function() return controls:GetMoveVector() end)
+		if ok and typeof(v) == "Vector3" then return v end
+	end
+	local cam = workspace.CurrentCamera
+	if cam and hum then
+		local v = cam.CFrame:VectorToObjectSpace(hum.MoveDirection)
+		return Vector3.new(v.X, 0, v.Z)
+	end
+	return Vector3.zero
+end
+
+local function restoreSpeed()
+	local _, hum = getChar()
+	if hum and origWalk[hum] then hum.WalkSpeed = origWalk[hum] end
+end
+local function restoreJump()
+	local _, hum = getChar()
+	if hum and origJump[hum] then
+		hum.UseJumpPower = origUse[hum]
+		hum.JumpPower = origJump[hum]
+	end
+end
+local function restoreCollide()
+	local ch = player.Character
+	if not ch then return end
+	for _, p in ipairs(ch:GetDescendants()) do
+		if p:IsA("BasePart") and origCollide[p] ~= nil then p.CanCollide = origCollide[p] end
+	end
+end
+local function restoreGravity() workspace.Gravity = origGravity end
+local function flyStop()
+	if flyBV then flyBV:Destroy() end
+	if flyBG then flyBG:Destroy() end
+	flyBV, flyBG = nil, nil
+	local _, hum = getChar()
+	if hum then
+		hum.PlatformStand = false
+		pcall(function() hum:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+	end
+end
+
+-- кнопки «Вверх» / «Вниз» для телефона (видны только пока включён Fly)
+if UserInputService.TouchEnabled then
+	local function holdBtn(text, yOff, setter)
+		local b = new("TextButton", { Size = UDim2.fromOffset(64, 44), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, yOff),
+			Text = text, TextSize = 13, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.acc,
+			BackgroundTransparency = 0.25, AutoButtonColor = false, Visible = false, ZIndex = 40 }, gui)
+		corner(b, 14)
+		stroke(b, Color3.new(1, 1, 1), 1.5, 0.6)
+		b.InputBegan:Connect(function(i)
+			if isPress(i) then
+				setter(true)
+				i.Changed:Connect(function()
+					if i.UserInputState == Enum.UserInputState.End then setter(false) end
+				end)
+			end
+		end)
+		flyBtns[#flyBtns + 1] = b
+	end
+	holdBtn("Вверх", -28, function(v) upHeld = v end)
+	holdBtn("Вниз", 28, function(v) downHeld = v end)
+end
+local function showFlyBtns(v)
+	for _, b in ipairs(flyBtns) do b.Visible = v end
+end
+
+---------------------------------------------------------------- Движок: башня
+local KILL_WORDS = { "kill", "lava", "death", "hurt", "damage" }
+local function isKill(v)
+	if not v:IsA("BasePart") then return false end
+	local n = v.Name:lower()
+	for _, w in ipairs(KILL_WORDS) do
+		if n:find(w, 1, true) then return true end
+	end
+	local ok, has = pcall(function() return CollectionService:HasTag(v, "Kill") end)
+	return ok and has == true
+end
+
+-- папка с башней: по имени, а если не нашли — самая «плотная» модель в workspace (только по запросу, чтобы не грузить игру)
+local towerCache = nil
+local function findTower(deep)
+	if towerCache and towerCache.Parent then return towerCache end
+	towerCache = workspace:FindFirstChild("tower") or workspace:FindFirstChild("Tower") or workspace:FindFirstChild("TOWER")
+	if towerCache or not deep then return towerCache end
+	local best, bn = nil, 30
+	for _, o in ipairs(workspace:GetChildren()) do
+		if (o:IsA("Model") or o:IsA("Folder")) and not Players:GetPlayerFromCharacter(o) then
+			local n = 0
+			for _, d in ipairs(o:GetDescendants()) do if d:IsA("BasePart") then n += 1 end end
+			if n > bn then best, bn = o, n end
+		end
+	end
+	towerCache = best
+	return towerCache
+end
+
+-- точка над самой верхней частью башни (финиш)
+local function getTop()
+	local tower = findTower(true)
+	if not tower then return nil end
+	local best, by = nil, -math.huge
+	for _, v in ipairs(tower:GetDescendants()) do
+		if v:IsA("BasePart") and v.Position.Y > by and not isKill(v) then
+			local n = v.Name:lower()
+			if n == "particlebrick" or n:find("finish", 1, true) or n:find("exit", 1, true) then best, by = v, v.Position.Y end
+		end
+	end
+	if not best then
+		by = -math.huge
+		for _, v in ipairs(tower:GetDescendants()) do
+			if v:IsA("BasePart") and v.Anchored and v.CanCollide and v.Transparency < 0.9 and v.Position.Y > by and not isKill(v) then
+				best, by = v, v.Position.Y
+			end
+		end
+	end
+	if not best then return nil end
+	return best.Position + Vector3.new(0, best.Size.Y / 2 + 4, 0)
+end
+
+local function tpTo(pos)
+	local _, _, hrp = getChar()
+	if not hrp then return false end
+	hrp.CFrame = CFrame.new(pos)
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	return true
+end
+
+local climbBtn
+local function setClimb(on)
+	if on then
+		local pos = getTop()
+		if not pos then
+			if climbBtn then flash(climbBtn, "Нет башни") end
+			return
+		end
+		climb.target = pos
+	end
+	climb.on = on
+	if climbBtn then climbBtn.Text = on and "Стоп" or "Старт" climbBtn:SetAttribute("t", nil) end
+	if not on and not P.Noclip then pcall(restoreCollide) end
+end
+
+local savedPos = nil
+local lastSafe, standTime, safeCd = nil, 0, 0
+
+-- подсветка опасных блоков (BoxHandleAdornment — у Highlight лимит ~30 штук)
+local kills, killN = {}, 0
+local function clearKills()
+	for _, a in pairs(kills) do pcall(function() a:Destroy() end) end
+	kills, killN = {}, 0
+end
+local function scanKills()
+	local tower = findTower(false)
+	if not tower then return end
+	for p, a in pairs(kills) do
+		if not p.Parent then pcall(function() a:Destroy() end) kills[p] = nil killN -= 1 end
+	end
+	for _, v in ipairs(tower:GetDescendants()) do
+		if killN >= 500 then break end
+		if v:IsA("BasePart") and not kills[v] and isKill(v) then
+			local ok, a = pcall(function()
+				return new("BoxHandleAdornment", { Adornee = v, Size = v.Size, Color3 = C.red, Transparency = 0.55, AlwaysOnTop = true, ZIndex = 5 }, gui)
+			end)
+			if ok and a then kills[v] = a killN += 1 end
+		end
+	end
+end
+task.spawn(function()
+	while alive do
+		if P.KillESP then pcall(scanKills) end
+		task.wait(2)
+	end
+end)
+
+---------------------------------------------------------------- Главный цикл
+track(RunService.Heartbeat:Connect(function(dt)
+	local ch, hum, hrp = getChar()
+	if not hum or not hrp then return end
+
+	if P.Speed then
+		if origWalk[hum] == nil then origWalk[hum] = hum.WalkSpeed end
+		hum.WalkSpeed = P.SpeedValue
+	end
+	if P.Jump then
+		if origJump[hum] == nil then origJump[hum], origUse[hum] = hum.JumpPower, hum.UseJumpPower end
+		hum.UseJumpPower = true
+		hum.JumpPower = P.JumpValue
+	end
+	if P.Gravity then workspace.Gravity = P.GravityValue end
+
+	-- плавный подъём: летим к вершине по прямой, сквозь блоки
+	if climb.on then
+		if hum.Health <= 0 then
+			setClimb(false)
+		else
+			local diff = climb.target - hrp.Position
+			local d = diff.Magnitude
+			if d < 3 then
+				setClimb(false)
+			else
+				hrp.CFrame = hrp.CFrame + diff.Unit * math.min(d, P.ClimbSpeed * dt)
+				hrp.AssemblyLinearVelocity = Vector3.zero
+			end
+		end
+		return
+	end
+
+	-- полёт
+	if P.Fly and hum.Health > 0 then
+		local cam = workspace.CurrentCamera
+		if not cam then return end
+		if not flyBV or flyBV.Parent ~= hrp then
+			if flyBV then flyBV:Destroy() end
+			if flyBG then flyBG:Destroy() end
+			flyBV = new("BodyVelocity", { Name = "TowerOfHellREZ_FlyBV", MaxForce = Vector3.new(9e9, 9e9, 9e9), Velocity = Vector3.zero }, hrp)
+			flyBG = new("BodyGyro", { Name = "TowerOfHellREZ_FlyBG", MaxTorque = Vector3.new(9e9, 9e9, 9e9), P = 9e4, D = 500, CFrame = cam.CFrame }, hrp)
+		end
+		hum.PlatformStand = true
+		local mv = getMoveVector(hum)
+		local cf = cam.CFrame
+		local dir = cf.LookVector * -mv.Z + cf.RightVector * mv.X
+		local up = (upHeld or UserInputService:IsKeyDown(Enum.KeyCode.Space)) and 1 or 0
+		local down = (downHeld or UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)) and 1 or 0
+		dir = dir + Vector3.new(0, up - down, 0)
+		if dir.Magnitude > 0 then dir = dir.Unit end
+		flyBV.Velocity = dir * P.FlySpeed
+		flyBG.CFrame = cf
+		return
+	end
+
+	-- страховка: запоминаем место, где твёрдо стоял; при сильном падении возвращаем туда
+	if P.Safety then
+		if hum.FloorMaterial ~= Enum.Material.Air and hum.Health > 0 then
+			standTime += dt
+			if standTime > 0.35 then lastSafe = hrp.Position end
+		else
+			standTime = 0
+		end
+		if lastSafe and os.clock() > safeCd and hrp.Position.Y < lastSafe.Y - P.SafetyDrop and hrp.AssemblyLinearVelocity.Y < -30 then
+			safeCd = os.clock() + 1.5
+			tpTo(lastSafe + Vector3.new(0, 3, 0))
+		end
+	else
+		standTime, lastSafe = 0, nil
+	end
+end))
+
+-- ноуклип (и во время плавного подъёма): перед каждым шагом физики отключаем столкновения частей персонажа
+track(RunService.Stepped:Connect(function()
+	if not (P.Noclip or climb.on) then return end
+	local ch = player.Character
+	if not ch then return end
+	for _, p in ipairs(ch:GetDescendants()) do
+		if p:IsA("BasePart") then
+			if origCollide[p] == nil then origCollide[p] = p.CanCollide end
+			if p.CanCollide then p.CanCollide = false end
+		end
+	end
+end))
+
+-- бесконечный прыжок
+track(UserInputService.JumpRequest:Connect(function()
+	if not P.InfJump then return end
+	local _, hum = getChar()
+	if hum and hum.Health > 0 then pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end) end
+end))
+
+-- Anti-AFK
+pcall(function()
+	local VU = game:GetService("VirtualUser")
+	track(player.Idled:Connect(function()
+		VU:CaptureController()
+		VU:ClickButton2(Vector2.new())
+	end))
+end)
+
+---------------------------------------------------------------- Страницы
+local towerPage = newPage("Tower")
+local playerPage = newPage("Player")
+newTab("Tower", "Tower")
+newTab("Player", "Player")
+
+section(towerPage, "ВЕРШИНА")
+newButton(towerPage, "Телепорт на вершину", "Мгновенно к финишу", "Go", function(b)
+	local pos = getTop()
+	if not pos then flash(b, "Нет башни") return end
+	if not tpTo(pos) then flash(b, "Нет героя") end
+end)
+climbBtn = newButton(towerPage, "Плавный подъём", "Летит к финишу сквозь блоки", "Старт", function(b)
+	setClimb(not climb.on)
+end)
+newSlider(towerPage, "Скорость подъёма", "ClimbSpeed", 20, 200, "", 10)
+
+section(towerPage, "ТОЧКА И СТРАХОВКА")
+newButton(towerPage, "Сохранить точку", "Запомнить место, где стоишь", "Сохранить", function(b)
+	local _, _, hrp = getChar()
+	if not hrp then flash(b, "Нет героя") return end
+	savedPos = hrp.Position
+	flash(b, "Готово")
+end)
+newButton(towerPage, "Вернуться на точку", "К последнему сохранению", "Вернуться", function(b)
+	if not savedPos then flash(b, "Нет точки") return end
+	if not tpTo(savedPos + Vector3.new(0, 3, 0)) then flash(b, "Нет героя") end
+end)
+newToggle(towerPage, "Страховка от падения", "Вернёт, если упадёшь вниз", "Safety")
+newSlider(towerPage, "Порог падения", "SafetyDrop", 30, 200, " ст.", 10)
+
+section(towerPage, "ОПАСНОСТЬ")
+newToggle(towerPage, "Подсветка опасных блоков", "Красные блоки видно сквозь стены", "KillESP", function(on)
+	if on then task.spawn(function() pcall(scanKills) end) else clearKills() end
+end)
+
+section(playerPage, "БЕГ И ПРЫЖОК")
+newToggle(playerPage, "Скорость", "Быстрый бег по земле", "Speed", function(v) if not v then restoreSpeed() end end)
+newSlider(playerPage, "Скорость бега", "SpeedValue", 20, 200, "", 10)
+newToggle(playerPage, "Прыжок", "Высокий прыжок", "Jump", function(v) if not v then restoreJump() end end)
+newSlider(playerPage, "Сила прыжка", "JumpValue", 50, 300, "", 10)
+newToggle(playerPage, "Бесконечный прыжок", "Прыжок прямо в воздухе", "InfJump")
+newToggle(playerPage, "Низкая гравитация", "Мягкие прыжки и падения", "Gravity", function(v) if not v then restoreGravity() end end)
+newSlider(playerPage, "Гравитация", "GravityValue", 20, 190, "", 10)
+
+section(playerPage, "ПОЛЁТ И СТЕНЫ")
+newToggle(playerPage, "Fly", "Полёт в сторону камеры", "Fly", function(v)
+	if v then
+		task.spawn(findControls)
+		showFlyBtns(true)
+	else
+		upHeld, downHeld = false, false
+		showFlyBtns(false)
+		flyStop()
+	end
+end)
+newSlider(playerPage, "Скорость полёта", "FlySpeed", 10, 250, "", 10)
+newToggle(playerPage, "Noclip", "Проход сквозь стены", "Noclip", function(v) if not v then restoreCollide() end end)
+do
+	local hint = label(playerPage, "Fly: вверх и вниз — Space и Shift на ПК, кнопки справа на телефоне. Использование на свой риск.", 12, C.mut, false)
+	hint.Size, hint.AutomaticSize = UDim2.new(1, 0, 0, 0), Enum.AutomaticSize.Y
+	hint.TextWrapped, hint.TextYAlignment, hint.LayoutOrder = true, Enum.TextYAlignment.Top, nextOrder()
+end
+
+selectTab("Tower")
+
+---------------------------------------------------------------- Свернуть / закрыть
+local rolled, hidden = false, false
+local function setRolled(v)
+	rolled = v
+	rollBtn.Text = v and "v" or "^"
+	if v then
+		TweenService:Create(win, TI, { Size = UDim2.fromOffset(WIN_W, HEADER_H) }):Play()
+		task.delay(0.25, function() if rolled then body.Visible = false end end)
+	else
+		body.Visible = true
+		TweenService:Create(win, TI, { Size = UDim2.fromOffset(WIN_W, WIN_H) }):Play()
+	end
+end
+rollBtn.MouseButton1Click:Connect(function() setRolled(not rolled) end)
+
+local bubble = new("TextButton", { Size = UDim2.fromOffset(54, 54), Position = UDim2.new(0, 16, 0.5, -27), Text = "T", TextSize = 24, Font = Enum.Font.GothamBold,
+	TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.acc, AutoButtonColor = false, Visible = false, ZIndex = 50 }, gui)
+corner(bubble, 27)
+stroke(bubble, Color3.new(1, 1, 1), 1.5, 0.6)
+do
+	local bi = new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "", ScaleType = Enum.ScaleType.Fit, ZIndex = 51 }, bubble)
+	corner(bi, 27)
+	applyAsset(bi, "gameimages/logo.png", function() bubble.Text = "" bubble.BackgroundTransparency = 1 end)
+end
+
+local function setHidden(v)
+	hidden = v
+	if v then
+		TweenService:Create(win, TI, { GroupTransparency = 1 }):Play()
+		task.delay(0.25, function() if hidden then root.Visible = false bubble.Visible = true end end)
+	else
+		bubble.Visible = false
+		root.Visible = true
+		TweenService:Create(win, TI, { GroupTransparency = 0 }):Play()
+	end
+end
+makeDraggable(bubble, bubble, function() setHidden(false) end)
+bubbleBtn.MouseButton1Click:Connect(function() setHidden(true) end)
+
+
+local function unload()
+	alive = false
+	climb.on = false
+	if genv.TowerOfHellREZ_Unload == unload then genv.TowerOfHellREZ_Unload = nil end
+	local wasFly = P.Fly or flyBV ~= nil
+	P.Speed, P.Jump, P.Fly, P.Noclip, P.Gravity, P.InfJump = false, false, false, false, false, false
+	pcall(restoreSpeed)
+	pcall(restoreJump)
+	pcall(restoreCollide)
+	pcall(restoreGravity)
+	if wasFly then pcall(flyStop) end
+	pcall(clearKills)
+	for _, b in ipairs(flyBtns) do pcall(function() b:Destroy() end) end
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	pcall(function() gui:Destroy() end)
+end
+closeBtn.MouseButton1Click:Connect(function()
+	TweenService:Create(win, TI, { GroupTransparency = 1 }):Play()
+	bubble.Visible = false
+	task.delay(0.3, unload)
+end)
+genv.TowerOfHellREZ_Unload = unload
+
+track(UserInputService.InputBegan:Connect(function(i, gp)
+	if not gp and i.KeyCode == Enum.KeyCode.RightShift then setHidden(not hidden) end
+end))
