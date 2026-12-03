@@ -1,11 +1,11 @@
--- TowerOfHellREZ v1.0 — меню для Tower of Hell: подъём на вершину, страховка от падения, подсветка опасных блоков, Player.
+-- TowerOfHellREZ v2.0 — Tower of Hell: телепорт к финишу, авто-финиш, защита от кика, без опасных блоков, заморозка ловушек, Player.
 -- Запускать в исполнителе (Delta и др.) внутри игры. Телефон + ПК.
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
-local CollectionService = game:GetService("CollectionService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local player = Players.LocalPlayer
 local camera = workspace.CurrentCamera or workspace:WaitForChild("Camera")
@@ -17,18 +17,19 @@ genv.TowerOfHellREZ_Unload = nil
 
 ---------------------------------------------------------------- Настройки
 local GITHUB_RAW = "https://raw.githubusercontent.com/holdemholdemovich-wq/HubREZ/main/"
-local VERSION = "1.0"
+local VERSION = "2.0"
 local Settings = {
 	-- Tower
-	SafetyDrop = 60, ClimbSpeed = 80, Safety = false, KillESP = false,
+	AutoFinish = false, NoKill = false, Safety = false, SafetyDrop = 60,
+	FreezeConv = false, FreezeMove = false, MultiJump = 0,
 	-- Player
 	Speed = false, SpeedValue = 50, Jump = false, JumpValue = 100, Fly = false, FlySpeed = 60,
 	Noclip = false, InfJump = false, Gravity = false, GravityValue = 80,
 }
 
--- слайдеры и подсветка запоминаются между запусками (читерские переключатели — нет)
+-- значения слайдеров запоминаются между запусками (переключатели — нет)
 local SETTINGS_FILE = "TowerOfHellREZ_settings.json"
-local SAVE_KEYS = { "SafetyDrop", "ClimbSpeed", "Safety", "KillESP", "SpeedValue", "JumpValue", "FlySpeed", "GravityValue" }
+local SAVE_KEYS = { "SafetyDrop", "MultiJump", "SpeedValue", "JumpValue", "FlySpeed", "GravityValue" }
 pcall(function()
 	if isfile and isfile(SETTINGS_FILE) then
 		local d = HttpService:JSONDecode(readfile(SETTINGS_FILE))
@@ -369,7 +370,6 @@ local origWalk, origJump, origUse, origCollide = setmetatable({}, weak), setmeta
 local upHeld, downHeld = false, false
 local flyBV, flyBG, controls
 local flyBtns = {}
-local climb = { on = false, target = nil }
 
 local function getChar()
 	local ch = player.Character
@@ -455,113 +455,203 @@ local function showFlyBtns(v)
 	for _, b in ipairs(flyBtns) do b.Visible = v end
 end
 
----------------------------------------------------------------- Движок: башня
-local KILL_WORDS = { "kill", "lava", "death", "hurt", "damage" }
-local function isKill(v)
-	if not v:IsA("BasePart") then return false end
-	local n = v.Name:lower()
-	for _, w in ipairs(KILL_WORDS) do
-		if n:find(w, 1, true) then return true end
-	end
-	local ok, has = pcall(function() return CollectionService:HasTag(v, "Kill") end)
-	return ok and has == true
+---------------------------------------------------------------- Движок: башня (структура по реальной игре)
+-- workspace.tower.sections.{start,finish}; финиш — деталь FinishGlow; убивают блоки через клиентский KillScript героя;
+-- античит — LocalScript в PlayerScripts с функцией kick.
+local function towerFolder() return workspace:FindFirstChild("tower") end
+local function finishGlow()
+	local tower = towerFolder()
+	local sections = tower and tower:FindFirstChild("sections")
+	local fin = sections and sections:FindFirstChild("finish")
+	return fin and fin:FindFirstChild("FinishGlow")
+end
+local function startPart()
+	local tower = towerFolder()
+	local sections = tower and tower:FindFirstChild("sections")
+	local st = sections and sections:FindFirstChild("start")
+	return st and (st:FindFirstChild("center") or st:FindFirstChildWhichIsA("BasePart", true))
 end
 
--- папка с башней: по имени, а если не нашли — самая «плотная» модель в workspace (только по запросу, чтобы не грузить игру)
-local towerCache = nil
-local function findTower(deep)
-	if towerCache and towerCache.Parent then return towerCache end
-	towerCache = workspace:FindFirstChild("tower") or workspace:FindFirstChild("Tower") or workspace:FindFirstChild("TOWER")
-	if towerCache or not deep then return towerCache end
-	local best, bn = nil, 30
-	for _, o in ipairs(workspace:GetChildren()) do
-		if (o:IsA("Model") or o:IsA("Folder")) and not Players:GetPlayerFromCharacter(o) then
-			local n = 0
-			for _, d in ipairs(o:GetDescendants()) do if d:IsA("BasePart") then n += 1 end end
-			if n > bn then best, bn = o, n end
-		end
-	end
-	towerCache = best
-	return towerCache
-end
-
--- точка над самой верхней частью башни (финиш)
-local function getTop()
-	local tower = findTower(true)
-	if not tower then return nil end
-	local best, by = nil, -math.huge
-	for _, v in ipairs(tower:GetDescendants()) do
-		if v:IsA("BasePart") and v.Position.Y > by and not isKill(v) then
-			local n = v.Name:lower()
-			if n == "particlebrick" or n:find("finish", 1, true) or n:find("exit", 1, true) then best, by = v, v.Position.Y end
-		end
-	end
-	if not best then
-		by = -math.huge
-		for _, v in ipairs(tower:GetDescendants()) do
-			if v:IsA("BasePart") and v.Anchored and v.CanCollide and v.Transparency < 0.9 and v.Position.Y > by and not isKill(v) then
-				best, by = v, v.Position.Y
+-- защита от кика: подменяем kick в античит-скрипте (нужны getsenv/hookfunction — есть не у всех исполнителей)
+local function hookAnticheat()
+	pcall(function()
+		local ls = player:WaitForChild("PlayerScripts"):WaitForChild("LocalScript", 8)
+		if not ls then return end
+		pcall(function()
+			local env = getsenv(ls)
+			if typeof(env.kick) == "function" then
+				hookfunction(env.kick, function() task.wait(9e9) end)
 			end
-		end
-	end
-	if not best then return nil end
-	return best.Position + Vector3.new(0, best.Size.Y / 2 + 4, 0)
+		end)
+		pcall(function()
+			for _, c in ipairs(getconnections(ls.Changed)) do
+				hookfunction(c.Function, function() task.wait(9e9) end)
+			end
+		end)
+	end)
+end
+task.spawn(hookAnticheat)
+
+-- состоял ли я уже в списке победителей раунда (nil — не удалось узнать)
+local function isWinner()
+	local rf = ReplicatedStorage:FindFirstChild("getWinners")
+	if not rf then return nil end
+	local ok, list = pcall(function() return rf:InvokeServer() end)
+	if ok and typeof(list) == "table" then return table.find(list, player) ~= nil end
+	return nil
 end
 
-local function tpTo(pos)
-	local _, _, hrp = getChar()
-	if not hrp then return false end
-	hrp.CFrame = CFrame.new(pos)
+local finishing = false
+-- телепорт рядом с финишем и «подталкивание» к нему, пока игра не засчитает победу
+local function goFinish()
+	local glow = finishGlow()
+	if not glow then return false, "Нет башни" end
+	for _ = 1, 6 do
+		local ch, hum, hrp = getChar()
+		if not hrp or not hum or hum.Health <= 0 then return false, "Нет героя" end
+		local cf = glow.CFrame
+		local side = cf.LookVector:Cross(Vector3.new(0, -1, 0))
+		side = side.Magnitude > 0.01 and side.Unit * 3 or Vector3.new(3, 0, 0)
+		ch:PivotTo(cf + side)
+		for _ = 1, 30 do
+			local d = cf.Position - hrp.Position
+			if d.Magnitude > 0.5 then hrp.AssemblyLinearVelocity = d.Unit * 5 end
+			RunService.Heartbeat:Wait()
+		end
+		if isWinner() ~= false then return true end
+		task.wait(0.1)
+	end
+	return false, "Не засчиталось"
+end
+
+local function goStart()
+	local sp = startPart()
+	local ch, _, hrp = getChar()
+	if not sp or not hrp then return false end
+	ch:PivotTo(CFrame.new(sp.Position + Vector3.new(0, 4, 0)))
 	hrp.AssemblyLinearVelocity = Vector3.zero
 	return true
 end
 
-local climbBtn
-local function setClimb(on)
-	if on then
-		local pos = getTop()
-		if not pos then
-			if climbBtn then flash(climbBtn, "Нет башни") end
-			return
-		end
-		climb.target = pos
-	end
-	climb.on = on
-	if climbBtn then climbBtn.Text = on and "Стоп" or "Старт" climbBtn:SetAttribute("t", nil) end
-	if not on and not P.Noclip then pcall(restoreCollide) end
-end
-
-local savedPos = nil
-local lastSafe, standTime, safeCd = nil, 0, 0
-
--- подсветка опасных блоков (BoxHandleAdornment — у Highlight лимит ~30 штук)
-local kills, killN = {}, 0
-local function clearKills()
-	for _, a in pairs(kills) do pcall(function() a:Destroy() end) end
-	kills, killN = {}, 0
-end
-local function scanKills()
-	local tower = findTower(false)
-	if not tower then return end
-	for p, a in pairs(kills) do
-		if not p.Parent then pcall(function() a:Destroy() end) kills[p] = nil killN -= 1 end
-	end
-	for _, v in ipairs(tower:GetDescendants()) do
-		if killN >= 500 then break end
-		if v:IsA("BasePart") and not kills[v] and isKill(v) then
-			local ok, a = pcall(function()
-				return new("BoxHandleAdornment", { Adornee = v, Size = v.Size, Color3 = C.red, Transparency = 0.55, AlwaysOnTop = true, ZIndex = 5 }, gui)
-			end)
-			if ok and a then kills[v] = a killN += 1 end
-		end
-	end
-end
+-- авто-финиш: каждый раунд доходит до финиша, ждёт новый раунд (когда башня пересоздастся) и повторяет
 task.spawn(function()
 	while alive do
-		if P.KillESP then pcall(scanKills) end
+		if P.AutoFinish and not finishing then
+			local glow = finishGlow()
+			local _, hum = getChar()
+			if glow and hum and hum.Health > 0 then
+				finishing = true
+				local ok = goFinish()
+				finishing = false
+				if ok then
+					local t0 = os.clock()
+					while alive and P.AutoFinish and glow:IsDescendantOf(workspace) and os.clock() - t0 < 900 do task.wait(1) end
+					task.wait(2)
+				else
+					task.wait(3)
+				end
+			else
+				task.wait(1)
+			end
+		else
+			task.wait(0.5)
+		end
+	end
+end)
+
+-- «без опасных блоков»: убивающий код у героя висит на Humanoid.Touched — отключаем его соединения
+local function applyNoKill(ch, on)
+	ch = ch or player.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+	if getconnections then
+		for _, c in ipairs(getconnections(hum.Touched)) do
+			pcall(function() if on then c:Disable() else c:Enable() end end)
+		end
+	elseif on then
+		for _, p in ipairs(ch:GetChildren()) do
+			local ti = p:IsA("BasePart") and p:FindFirstChild("TouchInterest")
+			if ti then pcall(function() ti:Destroy() end) end
+		end
+	end
+end
+track(player.CharacterAdded:Connect(function(ch)
+	if not P.NoKill then return end
+	task.spawn(function()
+		ch:WaitForChild("KillScript", 5)
+		ch:WaitForChild("Humanoid", 5)
+		task.wait(0.2)
+		if P.NoKill and alive then applyNoKill(ch, true) end
+	end)
+end))
+
+-- заморозка ловушек (только у тебя на экране): конвейеры и движущиеся блоки
+local function freezeConveyors(on)
+	pcall(function() player.PlayerScripts.ConveyorTextureScript.Disabled = on end)
+	local tower = towerFolder()
+	if not tower then return end
+	for _, c in ipairs(tower:GetDescendants()) do
+		if c:IsA("BasePart") and c:FindFirstChild("CONVEYOR") then
+			local fr = c:FindFirstChild("REZ_frozen")
+			if on and not fr then
+				pcall(function()
+					new("Vector3Value", { Name = "REZ_frozen", Value = c.Velocity }, c)
+					c.Anchored = true
+					c.Velocity = Vector3.zero
+				end)
+			elseif not on and fr then
+				pcall(function() c.Velocity = fr.Value end)
+				fr:Destroy()
+			end
+		end
+	end
+end
+local function freezeMoving(on)
+	local tower = towerFolder()
+	if not tower then return end
+	for _, m in ipairs(tower:GetDescendants()) do
+		if m:IsA("BasePart") and not m:FindFirstChild("CONVEYOR") then
+			local fr = m:FindFirstChild("REZ_frozen")
+			if on and not fr and m.Anchored == false then
+				pcall(function()
+					new("Folder", { Name = "REZ_frozen" }, m)
+					m.Anchored = true
+					m.Velocity = Vector3.zero
+					m.RotVelocity = Vector3.zero
+				end)
+			elseif not on and fr and fr:IsA("Folder") then
+				pcall(function() m.Anchored = false end)
+				fr:Destroy()
+			end
+		end
+	end
+end
+-- башня пересоздаётся каждый раунд — пока переключатели включены, подхватываем новые блоки
+task.spawn(function()
+	while alive do
+		if P.FreezeConv then pcall(freezeConveyors, true) end
+		if P.FreezeMove then pcall(freezeMoving, true) end
 		task.wait(2)
 	end
 end)
+
+-- мульти-прыжок: значение хранится у героя в ExtraJumper.multiJumpCount
+local multiUsed = false
+task.spawn(function()
+	while alive do
+		local ch = player.Character
+		local ej = ch and ch:FindFirstChild("ExtraJumper")
+		local v = ej and ej:FindFirstChild("multiJumpCount")
+		if v and (P.MultiJump > 0 or multiUsed) and v.Value ~= P.MultiJump then
+			pcall(function() v.Value = P.MultiJump end)
+			multiUsed = P.MultiJump > 0
+		end
+		task.wait(0.5)
+	end
+end)
+
+local savedCF = nil
+local lastSafe, standTime, safeCd = nil, 0, 0
 
 ---------------------------------------------------------------- Главный цикл
 track(RunService.Heartbeat:Connect(function(dt)
@@ -578,23 +668,6 @@ track(RunService.Heartbeat:Connect(function(dt)
 		hum.JumpPower = P.JumpValue
 	end
 	if P.Gravity then workspace.Gravity = P.GravityValue end
-
-	-- плавный подъём: летим к вершине по прямой, сквозь блоки
-	if climb.on then
-		if hum.Health <= 0 then
-			setClimb(false)
-		else
-			local diff = climb.target - hrp.Position
-			local d = diff.Magnitude
-			if d < 3 then
-				setClimb(false)
-			else
-				hrp.CFrame = hrp.CFrame + diff.Unit * math.min(d, P.ClimbSpeed * dt)
-				hrp.AssemblyLinearVelocity = Vector3.zero
-			end
-		end
-		return
-	end
 
 	-- полёт
 	if P.Fly and hum.Health > 0 then
@@ -620,7 +693,7 @@ track(RunService.Heartbeat:Connect(function(dt)
 	end
 
 	-- страховка: запоминаем место, где твёрдо стоял; при сильном падении возвращаем туда
-	if P.Safety then
+	if P.Safety and not finishing then
 		if hum.FloorMaterial ~= Enum.Material.Air and hum.Health > 0 then
 			standTime += dt
 			if standTime > 0.35 then lastSafe = hrp.Position end
@@ -629,16 +702,17 @@ track(RunService.Heartbeat:Connect(function(dt)
 		end
 		if lastSafe and os.clock() > safeCd and hrp.Position.Y < lastSafe.Y - P.SafetyDrop and hrp.AssemblyLinearVelocity.Y < -30 then
 			safeCd = os.clock() + 1.5
-			tpTo(lastSafe + Vector3.new(0, 3, 0))
+			ch:PivotTo(CFrame.new(lastSafe + Vector3.new(0, 3, 0)))
+			hrp.AssemblyLinearVelocity = Vector3.zero
 		end
 	else
 		standTime, lastSafe = 0, nil
 	end
 end))
 
--- ноуклип (и во время плавного подъёма): перед каждым шагом физики отключаем столкновения частей персонажа
+-- ноуклип: перед каждым шагом физики отключаем столкновения частей персонажа
 track(RunService.Stepped:Connect(function()
-	if not (P.Noclip or climb.on) then return end
+	if not P.Noclip then return end
 	local ch = player.Character
 	if not ch then return end
 	for _, p in ipairs(ch:GetDescendants()) do
@@ -671,34 +745,50 @@ local playerPage = newPage("Player")
 newTab("Tower", "Tower")
 newTab("Player", "Player")
 
-section(towerPage, "ВЕРШИНА")
-newButton(towerPage, "Телепорт на вершину", "Мгновенно к финишу", "Go", function(b)
-	local pos = getTop()
-	if not pos then flash(b, "Нет башни") return end
-	if not tpTo(pos) then flash(b, "Нет героя") end
+section(towerPage, "ФИНИШ")
+newButton(towerPage, "Телепорт к финишу", "Победа за один тап", "Go", function(b)
+	if finishing then return end
+	finishing = true
+	task.spawn(function()
+		local ok, why = goFinish()
+		finishing = false
+		if not ok then flash(b, why or "Ошибка") end
+	end)
 end)
-climbBtn = newButton(towerPage, "Плавный подъём", "Летит к финишу сквозь блоки", "Старт", function(b)
-	setClimb(not climb.on)
+newToggle(towerPage, "Авто-финиш", "Каждый раунд сам идёт к финишу", "AutoFinish")
+newButton(towerPage, "Телепорт на старт", "Вернуться к началу башни", "Старт", function(b)
+	if not goStart() then flash(b, "Нет башни") end
 end)
-newSlider(towerPage, "Скорость подъёма", "ClimbSpeed", 20, 200, "", 10)
 
-section(towerPage, "ТОЧКА И СТРАХОВКА")
-newButton(towerPage, "Сохранить точку", "Запомнить место, где стоишь", "Сохранить", function(b)
-	local _, _, hrp = getChar()
-	if not hrp then flash(b, "Нет героя") return end
-	savedPos = hrp.Position
-	flash(b, "Готово")
-end)
-newButton(towerPage, "Вернуться на точку", "К последнему сохранению", "Вернуться", function(b)
-	if not savedPos then flash(b, "Нет точки") return end
-	if not tpTo(savedPos + Vector3.new(0, 3, 0)) then flash(b, "Нет героя") end
+section(towerPage, "ЗАЩИТА")
+newToggle(towerPage, "Без опасных блоков", "Красные блоки больше не убивают", "NoKill", function(on)
+	task.spawn(function() applyNoKill(nil, on) end)
 end)
 newToggle(towerPage, "Страховка от падения", "Вернёт, если упадёшь вниз", "Safety")
 newSlider(towerPage, "Порог падения", "SafetyDrop", 30, 200, " ст.", 10)
 
-section(towerPage, "ОПАСНОСТЬ")
-newToggle(towerPage, "Подсветка опасных блоков", "Красные блоки видно сквозь стены", "KillESP", function(on)
-	if on then task.spawn(function() pcall(scanKills) end) else clearKills() end
+section(towerPage, "БАШНЯ")
+newToggle(towerPage, "Заморозить конвейеры", "Ленты стоят на месте", "FreezeConv", function(on)
+	task.spawn(function() pcall(freezeConveyors, on) end)
+end)
+newToggle(towerPage, "Заморозить движущиеся блоки", "Всё подвижное замирает", "FreezeMove", function(on)
+	task.spawn(function() pcall(freezeMoving, on) end)
+end)
+newSlider(towerPage, "Мульти-прыжок", "MultiJump", 0, 5, "", 1)
+
+section(towerPage, "ТОЧКА")
+newButton(towerPage, "Сохранить точку", "Запомнить место, где стоишь", "Сохранить", function(b)
+	local ch, _, hrp = getChar()
+	if not hrp then flash(b, "Нет героя") return end
+	savedCF = hrp.CFrame
+	flash(b, "Готово")
+end)
+newButton(towerPage, "Вернуться на точку", "К последнему сохранению", "Вернуться", function(b)
+	local ch, _, hrp = getChar()
+	if not savedCF then flash(b, "Нет точки") return end
+	if not hrp then flash(b, "Нет героя") return end
+	ch:PivotTo(savedCF + Vector3.new(0, 3, 0))
+	hrp.AssemblyLinearVelocity = Vector3.zero
 end)
 
 section(playerPage, "БЕГ И ПРЫЖОК")
@@ -773,16 +863,18 @@ bubbleBtn.MouseButton1Click:Connect(function() setHidden(true) end)
 
 local function unload()
 	alive = false
-	climb.on = false
 	if genv.TowerOfHellREZ_Unload == unload then genv.TowerOfHellREZ_Unload = nil end
 	local wasFly = P.Fly or flyBV ~= nil
 	P.Speed, P.Jump, P.Fly, P.Noclip, P.Gravity, P.InfJump = false, false, false, false, false, false
+	P.AutoFinish, P.NoKill, P.FreezeConv, P.FreezeMove, P.Safety = false, false, false, false, false
 	pcall(restoreSpeed)
 	pcall(restoreJump)
 	pcall(restoreCollide)
 	pcall(restoreGravity)
 	if wasFly then pcall(flyStop) end
-	pcall(clearKills)
+	pcall(applyNoKill, nil, false)
+	pcall(freezeConveyors, false)
+	pcall(freezeMoving, false)
 	for _, b in ipairs(flyBtns) do pcall(function() b:Destroy() end) end
 	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
 	pcall(function() gui:Destroy() end)
