@@ -113,7 +113,7 @@ local function saveFavs()
 end
 
 ---------------------------------------------------------------- Конфиг хаба, ассеты
-local VERSION = "1.6"
+local VERSION = "2.0"
 local hubCfg = { Watermark = true, Transparency = 0 }
 local closeHub = function() end -- задаётся ниже
 local playerCleanup = function() end -- задаётся во вкладке Player
@@ -141,15 +141,16 @@ end
 
 ---------------------------------------------------------------- Тема и помощники
 local C = {
-	bg = Color3.fromRGB(14, 14, 22), bg2 = Color3.fromRGB(24, 18, 42),
-	card = Color3.fromRGB(23, 23, 36), line = Color3.fromRGB(40, 40, 62),
-	txt = Color3.fromRGB(235, 235, 247), mut = Color3.fromRGB(128, 128, 158),
-	acc = Color3.fromRGB(139, 92, 246), acc2 = Color3.fromRGB(192, 132, 252),
-	off = Color3.fromRGB(44, 44, 66), green = Color3.fromRGB(34, 197, 94),
-	red = Color3.fromRGB(239, 68, 68), gold = Color3.fromRGB(250, 204, 21),
+	-- REZ Premium: глубокий графит, мягкие фиолетовые акценты и спокойные контрасты.
+	bg = Color3.fromRGB(12, 13, 19), bg2 = Color3.fromRGB(27, 21, 43),
+	card = Color3.fromRGB(24, 25, 36), line = Color3.fromRGB(48, 47, 66),
+	txt = Color3.fromRGB(244, 242, 250), mut = Color3.fromRGB(153, 149, 174),
+	acc = Color3.fromRGB(139, 92, 246), acc2 = Color3.fromRGB(194, 154, 255),
+	off = Color3.fromRGB(48, 46, 65), green = Color3.fromRGB(74, 205, 137),
+	red = Color3.fromRGB(239, 95, 112), gold = Color3.fromRGB(246, 202, 105),
 }
-local WIN_W, WIN_H, HEADER_H, CARD_H = 540, 370, 50, 60
-local TI = TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+local WIN_W, WIN_H, HEADER_H, CARD_H = 680, 470, 60, 74
+local TI = TweenInfo.new(0.26, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
 
 local conns = {}
 local function track(c) conns[#conns + 1] = c return c end
@@ -262,8 +263,8 @@ updateScale()
 track(camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale))
 
 local win = new("CanvasGroup", { Size = UDim2.fromOffset(WIN_W, WIN_H), BackgroundColor3 = C.bg,
-	BorderSizePixel = 0, GroupTransparency = 1 }, root)
-corner(win, 16)
+	BorderSizePixel = 0, GroupTransparency = 1, ClipsDescendants = true }, root)
+corner(win, 20)
 local winBg = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 }, win)
 gradient(winBg, C.bg2, C.bg, 55)
 local winStroke = stroke(win, C.acc, 1.5, 0.35)
@@ -272,13 +273,13 @@ TweenService:Create(win, TweenInfo.new(0.4), { GroupTransparency = hubCfg.Transp
 
 -- Заголовок
 local header = new("Frame", { Size = UDim2.new(1, 0, 0, HEADER_H), BackgroundTransparency = 1 }, win)
-local title = label(header, '<font color="#c084fc">Hub</font>REZ', 20, C.txt, true)
-title.Position, title.Size = UDim2.fromOffset(54, 6), UDim2.new(0.6, 0, 0, 26)
-local logo = new("ImageLabel", { Size = UDim2.fromOffset(34, 34), Position = UDim2.fromOffset(12, 8), BackgroundTransparency = 1,
+local title = label(header, '<font color="#c4a2ff">REZ</font> <font color="#f4f2fa">HUB</font>', 20, C.txt, true)
+title.Position, title.Size = UDim2.fromOffset(58, 8), UDim2.new(0.6, 0, 0, 25)
+local logo = new("ImageLabel", { Size = UDim2.fromOffset(38, 38), Position = UDim2.fromOffset(12, 10), BackgroundTransparency = 1,
 	Image = "", ScaleType = Enum.ScaleType.Fit }, header)
 applyAsset(logo, "gameimages/logo.png")
-local sub = label(header, "script hub  ·  mobile + PC", 11, C.mut, false)
-sub.Position, sub.Size = UDim2.fromOffset(54, 30), UDim2.new(0.6, 0, 0, 14)
+local sub = label(header, "PREMIUM INTERFACE  ·  MOBILE + PC", 10, C.mut, false)
+sub.Position, sub.Size = UDim2.fromOffset(59, 34), UDim2.new(0.65, 0, 0, 14)
 new("Frame", { Position = UDim2.new(0, 0, 1, -1), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.line, BorderSizePixel = 0 }, header)
 
 local function headerBtn(text, index, hoverColor)
@@ -297,11 +298,11 @@ makeDraggable(header, root)
 
 -- Тело
 local body = new("Frame", { Position = UDim2.fromOffset(0, HEADER_H), Size = UDim2.new(1, 0, 1, -HEADER_H), BackgroundTransparency = 1 }, win)
-local side = new("Frame", { Size = UDim2.new(0, 132, 1, 0), BackgroundTransparency = 1 }, body)
+local side = new("Frame", { Size = UDim2.new(0, 166, 1, 0), BackgroundTransparency = 1 }, body)
 new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, side)
 new("UIPadding", { PaddingTop = UDim.new(0, 12), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, side)
-new("Frame", { Position = UDim2.new(0, 132, 0, 8), Size = UDim2.new(0, 1, 1, -16), BackgroundColor3 = C.line, BorderSizePixel = 0 }, body)
-local content = new("Frame", { Position = UDim2.fromOffset(133, 0), Size = UDim2.new(1, -133, 1, 0), BackgroundTransparency = 1 }, body)
+new("Frame", { Position = UDim2.new(0, 166, 0, 12), Size = UDim2.new(0, 1, 1, -24), BackgroundColor3 = C.line, BorderSizePixel = 0 }, body)
+local content = new("Frame", { Position = UDim2.fromOffset(167, 0), Size = UDim2.new(1, -167, 1, 0), BackgroundTransparency = 1 }, body)
 
 ---------------------------------------------------------------- Страницы / вкладки
 local pages, tabs = {}, {}
@@ -356,18 +357,18 @@ newTab("About", "About the Hub")
 
 -- профиль игрока внизу сайдбара
 do
-	local pc = new("Frame", { Position = UDim2.new(0, 10, 1, -58), Size = UDim2.fromOffset(112, 48),
+	local pc = new("Frame", { Position = UDim2.new(0, 10, 1, -66), Size = UDim2.fromOffset(146, 54),
 		BackgroundColor3 = C.card, BorderSizePixel = 0 }, body)
 	corner(pc, 12)
 	stroke(pc, C.line, 1)
-	local av = new("ImageLabel", { Size = UDim2.fromOffset(34, 34), Position = UDim2.fromOffset(7, 7), BackgroundColor3 = C.bg, BorderSizePixel = 0,
+	local av = new("ImageLabel", { Size = UDim2.fromOffset(38, 38), Position = UDim2.fromOffset(8, 8), BackgroundColor3 = C.bg, BorderSizePixel = 0,
 		Image = "rbxthumb://type=AvatarHeadShot&id=" .. player.UserId .. "&w=150&h=150" }, pc)
 	corner(av, 17)
 	local nm = label(pc, player.DisplayName, 12, C.txt, true)
-	nm.Position, nm.Size = UDim2.fromOffset(46, 8), UDim2.new(1, -50, 0, 16)
+	nm.Position, nm.Size = UDim2.fromOffset(54, 9), UDim2.new(1, -60, 0, 17)
 	nm.TextTruncate = Enum.TextTruncate.AtEnd
 	local un = label(pc, "@" .. player.Name, 10, C.mut, false)
-	un.Position, un.Size = UDim2.fromOffset(46, 25), UDim2.new(1, -50, 0, 14)
+	un.Position, un.Size = UDim2.fromOffset(54, 28), UDim2.new(1, -60, 0, 14)
 	un.TextTruncate = Enum.TextTruncate.AtEnd
 end
 
@@ -478,7 +479,7 @@ local function buildCard(parent, g)
 	local head = new("TextButton", { Size = UDim2.new(1, 0, 0, CARD_H), BackgroundTransparency = 1, Text = "", AutoButtonColor = false }, card)
 	head.MouseEnter:Connect(function() TweenService:Create(cardStroke, TI, { Color = C.acc }):Play() end)
 	head.MouseLeave:Connect(function() TweenService:Create(cardStroke, TI, { Color = C.line }):Play() end)
-	local icon = new("ImageLabel", { Size = UDim2.fromOffset(42, 42), Position = UDim2.fromOffset(10, 9),
+	local icon = new("ImageLabel", { Size = UDim2.fromOffset(48, 48), Position = UDim2.fromOffset(12, 13),
 		BackgroundColor3 = C.bg, BorderSizePixel = 0, ScaleType = Enum.ScaleType.Crop, Image = "" }, head)
 	corner(icon, 9)
 	stroke(icon, C.line, 1)
@@ -487,23 +488,23 @@ local function buildCard(parent, g)
 	loadIcon(g, icon, ph)
 
 	local nameL = label(head, g.name, 14, C.txt, true)
-	nameL.Position, nameL.Size = UDim2.fromOffset(62, 10), UDim2.new(1, -142, 0, 20)
+	nameL.Position, nameL.Size = UDim2.fromOffset(72, 15), UDim2.new(1, -154, 0, 20)
 	nameL.TextTruncate = Enum.TextTruncate.AtEnd
 	local dot = (g.status == "updating") and "#facc15" or "#22c55e"
 	local here = g.placeId ~= nil and g.placeId == game.PlaceId
 	local subL = label(head, '<font color="' .. dot .. '">●</font>  ' .. (g.sub or "") .. (here and '  ·  <font color="#c084fc">Вы здесь</font>' or ""), 12, C.mut, false)
-	subL.Position, subL.Size = UDim2.fromOffset(62, 32), UDim2.new(1, -142, 0, 16)
+	subL.Position, subL.Size = UDim2.fromOffset(72, 39), UDim2.new(1, -154, 0, 16)
 	subL.TextTruncate = Enum.TextTruncate.AtEnd
 	local star = label(head, "★", 18, C.gold, true)
 	star.TextXAlignment = Enum.TextXAlignment.Center
-	star.Position, star.Size = UDim2.new(1, -66, 0.5, -12), UDim2.fromOffset(24, 24)
+	star.Position, star.Size = UDim2.new(1, -70, 0.5, -12), UDim2.fromOffset(24, 24)
 	local arrow = label(head, ">", 16, C.mut, true)
 	arrow.TextXAlignment = Enum.TextXAlignment.Center
 	arrow.AnchorPoint = Vector2.new(0.5, 0.5)
-	arrow.Position, arrow.Size = UDim2.new(1, -24, 0.5, 0), UDim2.fromOffset(24, 24)
+	arrow.Position, arrow.Size = UDim2.new(1, -26, 0.5, 0), UDim2.fromOffset(24, 24)
 
 	-- ряд кнопок
-	local row = new("Frame", { Position = UDim2.fromOffset(12, CARD_H), Size = UDim2.new(1, -24, 0, 38), BackgroundTransparency = 1 }, card)
+	local row = new("Frame", { Position = UDim2.fromOffset(12, CARD_H + 2), Size = UDim2.new(1, -24, 0, 38), BackgroundTransparency = 1 }, card)
 	new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, row)
 	local function actionBtn(text, bg, idx)
 		local b = new("TextButton", { Size = UDim2.new(1 / 3, -6, 1, 0), BackgroundColor3 = bg, AutoButtonColor = false,
@@ -516,7 +517,7 @@ local function buildCard(parent, g)
 	local aboutBtn = actionBtn("About", C.off, 3)
 
 	-- About панель
-	local aboutBox = new("Frame", { Position = UDim2.fromOffset(12, CARD_H + 48), Size = UDim2.new(1, -24, 0, 10),
+	local aboutBox = new("Frame", { Position = UDim2.fromOffset(12, CARD_H + 52), Size = UDim2.new(1, -24, 0, 10),
 		BackgroundColor3 = C.bg, BorderSizePixel = 0, Visible = false }, card)
 	corner(aboutBox, 10)
 	local aboutL = label(aboutBox, g.about or "Описание пока не добавлено.", 13, Color3.fromRGB(205, 205, 225), false)
@@ -529,7 +530,7 @@ local function buildCard(parent, g)
 
 	local function targetHeight()
 		if not open then return CARD_H end
-		local h = CARD_H + 48
+		local h = CARD_H + 52
 		if aboutOpen then h += aboutH + 10 end
 		return h + 6
 	end
@@ -746,7 +747,7 @@ end
 
 local isPress, card, Toggle, Slider, Button -- помощники интерфейса (задаются в блоке Settings)
 local watermark = new("TextLabel", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -10, 1, -8), Size = UDim2.fromOffset(320, 16),
-	BackgroundTransparency = 1, Text = string.format("HubREZ v%s  ·  %s", VERSION, player.DisplayName), TextColor3 = Color3.new(1, 1, 1),
+	BackgroundTransparency = 1, Text = string.format("REZ HUB v%s  ·  %s", VERSION, player.DisplayName), TextColor3 = Color3.new(1, 1, 1),
 	TextTransparency = 0.5, Font = Enum.Font.Gotham, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 3,
 	Visible = hubCfg.Watermark }, gui)
 
@@ -1074,7 +1075,7 @@ selectTab("Games")
 
 ---------------------------------------------------------------- Свернуть / закрыть
 local hidden = false
-local bubble = new("TextButton", { Size = UDim2.fromOffset(54, 54), Position = UDim2.new(0, 16, 0.5, -27),
+local bubble = new("TextButton", { Size = UDim2.fromOffset(58, 58), Position = UDim2.new(0, 16, 0.5, -29),
 	Text = "H", TextSize = 24, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1),
 	BackgroundColor3 = C.acc, AutoButtonColor = false, Visible = false, ZIndex = 50 }, gui)
 corner(bubble, 27)
