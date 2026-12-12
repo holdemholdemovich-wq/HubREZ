@@ -1,6 +1,7 @@
 -- ============================================================
--- NightsForestREZ v2.0 — 99 Nights in the Forest
--- Auto (Food / Fuel / Eat / Cook) · ESP · Teleport · Player · Misc
+-- NightsForestREZ v2.1 — 99 Nights in the Forest
+-- Main (Bring / Tree Farm) · Auto (Food / Fuel / Eat / Cook)
+-- ESP · Teleport · Player · Misc
 -- Родной REZ-интерфейс. Телефон + ПК. Запускать внутри игры.
 -- ============================================================
 local Players = game:GetService("Players")
@@ -10,6 +11,7 @@ local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
 local Lighting = game:GetService("Lighting")
 local VirtualUser = game:GetService("VirtualUser")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local player = Players.LocalPlayer
 local camera = workspace.CurrentCamera or workspace:WaitForChild("Camera")
@@ -21,16 +23,21 @@ genv.NightsForestREZ_Unload = nil
 
 ---------------------------------------------------------------- Настройки
 local GITHUB_RAW = "https://raw.githubusercontent.com/holdemholdemovich-wq/HubREZ/main/"
-local VERSION = "2.0"
+local VERSION = "2.1"
 
 local Settings = {
+	-- Main
+	BringTarget = "Meat",
+	BringRadius = 500,
+	TreeFarm = false,
+	TreeRadius = 30,
+	TreeChopDelay = 0.15,
 	-- Auto
 	AutoFood = false,
 	AutoFuel = false,
 	AutoEat = false,
 	AutoCook = false,
 	EatThreshold = 40,
-	AutoRange = 500,
 	-- Лес
 	ESPItems = false, ESPMobs = false, ESPKids = false, ESPRange = 400,
 	Instant = false, AutoPickup = false, PickupRange = 20, FullBright = false,
@@ -39,10 +46,9 @@ local Settings = {
 	Noclip = false, InfJump = false, Gravity = false, GravityValue = 80,
 }
 
--- Сохраняем между запусками: ESP, дальность, слайдеры
-local SETTINGS_FILE = "NightsForestREZ_v2_settings.json"
+local SETTINGS_FILE = "NightsForestREZ_v21_settings.json"
 local SAVE_KEYS = { "ESPItems", "ESPMobs", "ESPKids", "ESPRange", "PickupRange", "EatThreshold", "FullBright",
-	"SpeedValue", "JumpValue", "FlySpeed", "GravityValue" }
+	"SpeedValue", "JumpValue", "FlySpeed", "GravityValue", "BringTarget", "BringRadius", "TreeRadius", "TreeChopDelay" }
 pcall(function()
 	if isfile and isfile(SETTINGS_FILE) then
 		local d = HttpService:JSONDecode(readfile(SETTINGS_FILE))
@@ -147,7 +153,7 @@ local function makeDraggable(handle, target, onTap)
 end
 
 ---------------------------------------------------------------- GUI
-local WIN_W, WIN_H, HEADER_H = 540, 410, 50
+local WIN_W, WIN_H, HEADER_H = 540, 430, 50
 local GUI_NAME = "NightsForestREZ"
 local function isPress(i) return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch end
 local order = 0
@@ -475,13 +481,21 @@ local function isKid(o)
 end
 local function rootPart() local _, _, hrp = getChar() return hrp end
 
--- === СПИСКИ ИМЁН (из открытых хабов) ===
-local FOOD_NAMES = {
-	"Meat", "Morsel", "Steak", "Berry", "Carrot", "Fish", "CookedMeat", "RawMeat",
-	"Chilli", "Apple", "Cake", "Stew", "Sandwich",
-}
+-- === СПИСКИ ИМЁН ===
+local FOOD_NAMES = { "Meat", "Morsel", "Steak", "Berry", "Carrot", "Fish", "CookedMeat", "RawMeat", "Chilli", "Apple", "Cake", "Stew", "Sandwich" }
 local FUEL_NAMES = { "Log", "Coal", "Biofuel", "Fuel Canister", "Oil Barrel" }
-local COOK_NAMES = { "Morsel", "RawMeat", "Meat" } -- что можно приготовить
+local COOK_NAMES = { "Morsel", "RawMeat", "Meat" }
+local BRING_OPTIONS = {
+	{ name = "Мясо", keywords = { "Meat", "Morsel", "Steak", "RawMeat", "CookedMeat" } },
+	{ name = "Брёвна", keywords = { "Log" } },
+	{ name = "Гайки / Scrap", keywords = { "Scrap", "Bolt", "Gear", "Screw" } },
+	{ name = "Уголь", keywords = { "Coal" } },
+	{ name = "Ягоды", keywords = { "Berry" } },
+	{ name = "Морковь", keywords = { "Carrot" } },
+	{ name = "Рыба", keywords = { "Fish" } },
+	{ name = "Аптечка", keywords = { "Medkit", "Bandage" } },
+	{ name = "Патроны", keywords = { "Ammo", "Revolver Ammo", "Rifle Ammo" } },
+}
 
 -- === ПОИСК КОСТРА ===
 local campCache = nil
@@ -503,7 +517,30 @@ local function findCampfire()
 	return nil
 end
 
--- === AUTO FOOD: собирает еду с карты и кидает к костру ===
+-- === ПЛАВНАЯ ДОСТАВКА ПРЕДМЕТА К КОСТРУ ===
+local activeTweens = {}
+local function smoothDeliverToCamp(part, campPart)
+	if not part or not campPart then return end
+	if activeTweens[part] then return end
+	activeTweens[part] = true
+	local targetPos = campPart.Position + Vector3.new(0, 3, 0)
+	local startPos = part.Position
+	-- Поднимаем над костром и плавно опускаем сверху
+	local midPos = Vector3.new(targetPos.X, math.max(startPos.Y, targetPos.Y) + 8, targetPos.Z)
+	local tween1 = TweenService:Create(part, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { CFrame = CFrame.new(midPos) })
+	tween1:Play()
+	tween1.Completed:Connect(function()
+		if part.Parent then
+			local tween2 = TweenService:Create(part, TweenInfo.new(0.4, Enum.EasingStyle.Bounce, Enum.EasingDirection.Out), { CFrame = CFrame.new(targetPos) })
+			tween2:Play()
+			tween2.Completed:Connect(function() activeTweens[part] = nil end)
+		else
+			activeTweens[part] = nil
+		end
+	end)
+end
+
+-- === AUTO FOOD (плавно) ===
 local autoFoodConn
 local function startAutoFood()
 	if autoFoodConn then return end
@@ -519,7 +556,7 @@ local function startAutoFood()
 				for _, foodName in ipairs(FOOD_NAMES) do
 					if lname(item):find(foodName:lower(), 1, true) then
 						local p = partOf(item)
-						if p then p.CFrame = campPart.CFrame * CFrame.new(0, 2, 0) end
+						if p then smoothDeliverToCamp(p, campPart) end
 						break
 					end
 				end
@@ -531,7 +568,7 @@ local function stopAutoFood()
 	if autoFoodConn then autoFoodConn:Disconnect(); autoFoodConn = nil end
 end
 
--- === AUTO FUEL: дрова/уголь к костру ===
+-- === AUTO FUEL (плавно) ===
 local autoFuelConn
 local function startAutoFuel()
 	if autoFuelConn then return end
@@ -547,7 +584,7 @@ local function startAutoFuel()
 				for _, fuelName in ipairs(FUEL_NAMES) do
 					if lname(item):find(fuelName:lower(), 1, true) then
 						local p = partOf(item)
-						if p then p.CFrame = campPart.CFrame * CFrame.new(0, 2, 0) end
+						if p then smoothDeliverToCamp(p, campPart) end
 						break
 					end
 				end
@@ -559,7 +596,7 @@ local function stopAutoFuel()
 	if autoFuelConn then autoFuelConn:Disconnect(); autoFuelConn = nil end
 end
 
--- === AUTO EAT: ест при голоде ниже порога ===
+-- === AUTO EAT ===
 local function getHungerPercent()
 	local ok, v = pcall(function()
 		local bar = player.PlayerGui.Interface.StatBars.HungerBar.Bar
@@ -594,7 +631,7 @@ local function stopAutoEat()
 	if autoEatConn then autoEatConn:Disconnect(); autoEatConn = nil end
 end
 
--- === AUTO COOK: кидает сырое мясо на костёр ===
+-- === AUTO COOK ===
 local autoCookConn
 local function startAutoCook()
 	if autoCookConn then return end
@@ -610,7 +647,7 @@ local function startAutoCook()
 				for _, cookName in ipairs(COOK_NAMES) do
 					if lname(item):find(cookName:lower(), 1, true) then
 						local p = partOf(item)
-						if p then p.CFrame = campPart.CFrame * CFrame.new(0, 1, 0) end
+						if p then smoothDeliverToCamp(p, campPart) end
 						break
 					end
 				end
@@ -620,6 +657,107 @@ local function startAutoCook()
 end
 local function stopAutoCook()
 	if autoCookConn then autoCookConn:Disconnect(); autoCookConn = nil end
+end
+
+-- === MAIN: BRING (телепорт выбранного предмета к игроку) ===
+local function bringItemToPlayer(keywords)
+	local hrp = rootPart()
+	if not hrp then return false end
+	local items = workspace:FindFirstChild("Items")
+	if not items then return false end
+	local brought = false
+	for _, item in ipairs(items:GetChildren()) do
+		if (item:IsA("Model") or item:IsA("BasePart")) and not isPlayerChar(item) then
+			local matched = false
+			for _, kw in ipairs(keywords) do
+				if lname(item):find(kw:lower(), 1, true) then matched = true break end
+			end
+			if matched then
+				local p = partOf(item)
+				if p then
+					p.CFrame = hrp.CFrame * CFrame.new(0, 3, 0)
+					brought = true
+				end
+			end
+		end
+	end
+	return brought
+end
+
+-- === MAIN: TREE FARM ===
+local treeFarmConn = nil
+local function getEquippedTool()
+	local ch = getChar()
+	if not ch then return nil end
+	local tool = ch:FindFirstChildWhichIsA("Tool")
+	if tool and lname(tool):find("axe", 1, true) then return tool end
+	return nil
+end
+local function equipAxe()
+	local ch, hum = getChar()
+	if not ch or not hum then return false end
+	local backpack = player:FindFirstChild("Backpack")
+	if not backpack then return false end
+	for _, tool in ipairs(backpack:GetChildren()) do
+		if tool:IsA("Tool") and lname(tool):find("axe", 1, true) then
+			hum:EquipTool(tool)
+			return true
+		end
+	end
+	return false
+end
+local function getTreesInRadius(radius)
+	local hrp = rootPart()
+	if not hrp then return {} end
+	local trees = {}
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Model") and obj.PrimaryPart then
+			local n = lname(obj)
+			if (n:find("tree", 1, true) or n:find("trunk", 1, true) or n:find("sapling", 1, true)) and not isPlayerChar(obj) then
+				local d = (obj.PrimaryPart.Position - hrp.Position).Magnitude
+				if d <= radius then
+					trees[#trees + 1] = obj
+				end
+			end
+		end
+	end
+	return trees
+end
+local function chopTree(tree, axe)
+	local toolDamage = ReplicatedStorage:FindFirstChild("RemoteEvents") and ReplicatedStorage.RemoteEvents:FindFirstChild("ToolDamageObject")
+	if toolDamage and tree.PrimaryPart then
+		pcall(function()
+			toolDamage:InvokeServer(tree, axe, 999, rootPart().CFrame)
+		end)
+	end
+end
+local function startTreeFarm()
+	if treeFarmConn then return end
+	treeFarmConn = task.spawn(function()
+		while alive and P.TreeFarm do
+			local axe = getEquippedTool()
+			if not axe then
+				equipAxe()
+				task.wait(0.3)
+				axe = getEquippedTool()
+			end
+			if axe then
+				local trees = getTreesInRadius(P.TreeRadius)
+				for _, tree in ipairs(trees) do
+					if not P.TreeFarm then break end
+					chopTree(tree, axe)
+					task.wait(P.TreeChopDelay)
+				end
+			end
+			task.wait(0.5)
+		end
+	end)
+end
+local function stopTreeFarm()
+	if treeFarmConn then
+		task.cancel(treeFarmConn)
+		treeFarmConn = nil
+	end
 end
 
 -- === ESP ===
@@ -903,19 +1041,69 @@ pcall(function()
 end)
 
 ---------------------------------------------------------------- Страницы
-local forestPage = newPage("Forest")
+local mainPage = newPage("Main")
 local autoPage = newPage("Auto")
+local forestPage = newPage("Forest")
 local playerPage = newPage("Player")
-newTab("Forest", "Forest")
+newTab("Main", "Main")
 newTab("Auto", "Auto")
+newTab("Forest", "Forest")
 newTab("Player", "Player")
+
+-- === MAIN ===
+section(mainPage, "BRING — ТЕЛЕПОРТ ПРЕДМЕТОВ К СЕБЕ")
+do
+	local row = card(mainPage, 54)
+	local t = label(row, "Что принести", 14, C.txt, true)
+	t.Position, t.Size = UDim2.fromOffset(14, 9), UDim2.new(1, -124, 0, 18)
+	local s = label(row, "Выбери предмет из списка", 12, C.mut, false)
+	s.Position, s.Size = UDim2.fromOffset(14, 28), UDim2.new(1, -124, 0, 16)
+	local current = label(row, "Мясо", 13, C.acc2, true)
+	current.TextXAlignment = Enum.TextXAlignment.Right
+	current.Position, current.Size = UDim2.new(0.5, 0, 0, 9), UDim2.new(0.5, -14, 0, 18)
+	local b = new("TextButton", { Size = UDim2.fromOffset(80, 30), Position = UDim2.new(1, -94, 0.5, -15), Text = "Сменить", TextColor3 = C.txt,
+		Font = Enum.Font.GothamBold, TextSize = 12, BackgroundColor3 = C.acc, AutoButtonColor = false }, row)
+	corner(b, 9)
+	b.MouseButton1Click:Connect(function()
+		-- Циклический перебор вариантов
+		for i, opt in ipairs(BRING_OPTIONS) do
+			if opt.name == Settings.BringTarget then
+				local nextOpt = BRING_OPTIONS[i + 1] or BRING_OPTIONS[1]
+				Settings.BringTarget = nextOpt.name
+				current.Text = nextOpt.name
+				saveSettings()
+				return
+			end
+		end
+		Settings.BringTarget = BRING_OPTIONS[1].name
+		current.Text = BRING_OPTIONS[1].name
+	end)
+end
+newSlider(mainPage, "Радиус поиска (Bring)", "BringRadius", 100, 2000, " ст.", 50)
+newButton(mainPage, "Bring выбранное", "Телепортирует все совпадения к тебе", "Bring", function(b)
+	local opt
+	for _, o in ipairs(BRING_OPTIONS) do if o.name == Settings.BringTarget then opt = o break end end
+	if not opt then flash(b, "Не выбрано") return end
+	if bringItemToPlayer(opt.keywords) then
+		flash(b, "Готово")
+	else
+		flash(b, "Не найдено")
+	end
+end)
+
+section(mainPage, "TREE FARM — АВТО-РУБКА ДЕРЕВЬЕВ")
+newToggle(mainPage, "Tree Farm", "Автоматически рубит деревья в радиусе", "TreeFarm", function(on)
+	if on then startTreeFarm() else stopTreeFarm() end
+end)
+newSlider(mainPage, "Радиус рубки", "TreeRadius", 10, 100, " ст.", 5)
+newSlider(mainPage, "Задержка между ударами", "TreeChopDelay", 0.05, 1, " сек", 0.05)
 
 -- === AUTO ===
 section(autoPage, "АВТО-СБОР")
-newToggle(autoPage, "Auto Food Collection", "Авто собирание еды — вся еда с карты летит к костру", "AutoFood", function(on)
+newToggle(autoPage, "Auto Food Collection", "Авто собирание еды — плавно летит к костру", "AutoFood", function(on)
 	if on then startAutoFood() else stopAutoFood() end
 end)
-newToggle(autoPage, "Auto Fuel Campfire", "Дрова/уголь летят к костру", "AutoFuel", function(on)
+newToggle(autoPage, "Auto Fuel Campfire", "Дрова/уголь плавно летят к костру", "AutoFuel", function(on)
 	if on then startAutoFuel() else stopAutoFuel() end
 end)
 section(autoPage, "АВТО-ВЫЖИВАНИЕ")
@@ -923,7 +1111,7 @@ newToggle(autoPage, "Auto Eat", "Ест при голоде ниже порог�
 	if on then startAutoEat() else stopAutoEat() end
 end)
 newSlider(autoPage, "Порог голода", "EatThreshold", 10, 90, "%", 5)
-newToggle(autoPage, "Auto Cook", "Кидает сырое мясо на костёр", "AutoCook", function(on)
+newToggle(autoPage, "Auto Cook", "Кидает сырое мясо на костёр (плавно)", "AutoCook", function(on)
 	if on then startAutoCook() else stopAutoCook() end
 end)
 
@@ -1006,7 +1194,7 @@ do
 	hint.TextWrapped, hint.TextYAlignment, hint.LayoutOrder = true, Enum.TextYAlignment.Top, nextOrder()
 end
 
-selectTab("Auto")
+selectTab("Main")
 
 ---------------------------------------------------------------- Свернуть / закрыть
 local rolled, hidden = false, false
@@ -1055,7 +1243,8 @@ local function unload()
 	P.Instant, P.AutoPickup, P.FullBright = false, false, false
 	P.ESPItems, P.ESPMobs, P.ESPKids = false, false, false
 	P.AutoFood, P.AutoFuel, P.AutoEat, P.AutoCook = false, false, false, false
-	pcall(stopAutoFood); pcall(stopAutoFuel); pcall(stopAutoEat); pcall(stopAutoCook)
+	P.TreeFarm = false
+	pcall(stopAutoFood); pcall(stopAutoFuel); pcall(stopAutoEat); pcall(stopAutoCook); pcall(stopTreeFarm)
 	pcall(setInstant, false)
 	pcall(restoreLight)
 	pcall(clearEsp)
