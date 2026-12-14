@@ -81,7 +81,7 @@ do
 	local acc2C = CFG.acc2 or Color3.fromRGB(192, 132, 252)
 	local baseC = Color3.fromRGB(11, 11, 19)
 	C = {
-		bg = baseC, bg2 = baseC:Lerp(accC, 0.2), card = Color3.fromRGB(22, 22, 35), line = Color3.fromRGB(46, 46, 70),
+		bg = baseC, bg2 = baseC:Lerp(accC, 0.34), card = Color3.fromRGB(22, 22, 35), line = Color3.fromRGB(46, 46, 70),
 		txt = Color3.fromRGB(240, 240, 250), mut = Color3.fromRGB(134, 134, 166), acc = accC, acc2 = acc2C, off = Color3.fromRGB(48, 48, 72),
 		green = Color3.fromRGB(34, 197, 94), red = Color3.fromRGB(239, 68, 68), gold = Color3.fromRGB(250, 204, 21),
 	}
@@ -197,14 +197,11 @@ do
 	updateScale()
 	track(camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale))
 
-	local shadow = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, 26, 1, 26),
-		BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 1, BorderSizePixel = 0 }, root)
-	corner(shadow, 28)
 	win = new("CanvasGroup", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1),
 		BackgroundColor3 = C.bg, BackgroundTransparency = 1, BorderSizePixel = 0, GroupTransparency = 1 }, root)
 	corner(win, 18)
 	local animScale = new("UIScale", { Scale = 0.92 }, win)
-	local winBg = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.08, BorderSizePixel = 0 }, win)
+	local winBg = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.1, BorderSizePixel = 0 }, win)
 	gradient(winBg, C.bg2, C.bg, 62)
 	local glow = new("Frame", { Size = UDim2.new(1, 0, 0, 170), BackgroundColor3 = C.acc, BorderSizePixel = 0 }, win)
 	new("UIGradient", { Rotation = 90, Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.84), NumberSequenceKeypoint.new(1, 1) }) }, glow)
@@ -250,9 +247,9 @@ do
 	local side = new("Frame", { Size = UDim2.new(0, SIDE_W, 1, 0), BackgroundTransparency = 1 }, body)
 	local searchBox
 	do
-		local sf = new("Frame", { Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -20, 0, 34), BackgroundColor3 = C.card, BackgroundTransparency = 0.2, BorderSizePixel = 0 }, side)
-		corner(sf, 10)
-		local sst = stroke(sf, C.line, 1, 0.3)
+		local sf = new("Frame", { Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -20, 0, 36), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.9, BorderSizePixel = 0 }, side)
+		corner(sf, 18)
+		local sst = stroke(sf, C.acc2, 1.2, 1)
 		local mag = new("Frame", { Position = UDim2.fromOffset(10, 9), Size = UDim2.fromOffset(16, 16), BackgroundTransparency = 1 }, sf)
 		local circ = new("Frame", { Size = UDim2.fromOffset(10, 10), BackgroundTransparency = 1 }, mag)
 		corner(circ, 5)
@@ -262,15 +259,14 @@ do
 		searchBox = new("TextBox", { Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -40, 1, 0), BackgroundTransparency = 1, Text = "", PlaceholderText = "Поиск…",
 			PlaceholderColor3 = C.mut, TextColor3 = C.txt, Font = Enum.Font.Gotham, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false }, sf)
 		searchBox.Focused:Connect(function() tween(sst, TI_FAST, { Color = C.acc, Transparency = 0 }) end)
-		searchBox.FocusLost:Connect(function() tween(sst, TI_FAST, { Color = C.line, Transparency = 0.3 }) end)
+		searchBox.FocusLost:Connect(function() tween(sst, TI_FAST, { Transparency = 1 }) end)
 	end
-	local tabList = new("ScrollingFrame", { Position = UDim2.fromOffset(12, 54), Size = UDim2.new(1, -20, 1, -122), BackgroundTransparency = 1, BorderSizePixel = 0,
+	local tabList = new("ScrollingFrame", { Position = UDim2.fromOffset(12, 58), Size = UDim2.new(1, -20, 1, -126), BackgroundTransparency = 1, BorderSizePixel = 0,
 		ScrollBarThickness = 0, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new() }, side)
 	new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, tabList)
 	do
-		local pc = new("Frame", { Position = UDim2.new(0, 12, 1, -62), Size = UDim2.new(1, -20, 0, 52), BackgroundColor3 = C.card, BackgroundTransparency = 0.2, BorderSizePixel = 0 }, side)
-		corner(pc, 14)
-		stroke(pc, C.line, 1, 0.3)
+		local pc = new("Frame", { Position = UDim2.new(0, 12, 1, -62), Size = UDim2.new(1, -20, 0, 52), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.92, BorderSizePixel = 0 }, side)
+		corner(pc, 16)
 		local av = new("ImageLabel", { Size = UDim2.fromOffset(36, 36), Position = UDim2.fromOffset(8, 8), BackgroundColor3 = C.bg, BorderSizePixel = 0,
 			Image = "rbxthumb://type=AvatarHeadShot&id=" .. player.UserId .. "&w=150&h=150" }, pc)
 		corner(av, 18)
@@ -282,10 +278,9 @@ do
 		local un = label(pc, "@" .. player.Name, 10, C.mut, false)
 		un.Position, un.Size, un.TextTruncate = UDim2.fromOffset(52, 27), UDim2.new(1, -58, 0, 14), Enum.TextTruncate.AtEnd
 	end
-	local panel = new("Frame", { Position = UDim2.fromOffset(SIDE_W, 6), Size = UDim2.new(1, -SIDE_W - 12, 1, -16), BackgroundColor3 = Color3.new(0, 0, 0),
-		BackgroundTransparency = 0.5, BorderSizePixel = 0, ClipsDescendants = true }, body)
-	corner(panel, 16)
-	stroke(panel, C.line, 1, 0.45)
+	local panel = new("Frame", { Position = UDim2.fromOffset(SIDE_W, 6), Size = UDim2.new(1, -SIDE_W - 12, 1, -16), BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundTransparency = 0.94, BorderSizePixel = 0, ClipsDescendants = true }, body)
+	corner(panel, 18)
 
 	------------------------------------------------------------ страницы, вкладки, поиск
 	local pages, tabs, pageData = {}, {}, {}
@@ -330,18 +325,17 @@ do
 		for n, t in pairs(tabs) do
 			local on = (n == name)
 			t.on = on
-			tween(t.btn, TI_FAST, { BackgroundTransparency = on and 0.8 or 1 })
+			tween(t.btn, TI_FAST, { BackgroundTransparency = on and 0.86 or 1 })
 			tween(t.text, TI_FAST, { TextColor3 = on and C.txt or C.mut })
 			tween(t.iconBg, TI_FAST, { BackgroundColor3 = on and C.acc or C.card })
 			tween(t.iconLbl, TI_FAST, { TextColor3 = on and Color3.new(1, 1, 1) or C.mut })
-			t.bar.Visible = on
 		end
 		refresh(target)
 	end
 	newTab = function(name, text, icon)
-		local b = new("TextButton", { Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = C.acc, BackgroundTransparency = 1, Text = "", AutoButtonColor = false, LayoutOrder = nextOrder() }, tabList)
-		corner(b, 11)
-		local iconBg = new("Frame", { Size = UDim2.fromOffset(26, 26), Position = UDim2.fromOffset(8, 6), BackgroundColor3 = C.card, BorderSizePixel = 0 }, b)
+		local b = new("TextButton", { Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, LayoutOrder = nextOrder() }, tabList)
+		corner(b, 13)
+		local iconBg = new("Frame", { Size = UDim2.fromOffset(28, 28), Position = UDim2.fromOffset(8, 6), BackgroundColor3 = C.card, BorderSizePixel = 0 }, b)
 		corner(iconBg, 8)
 		local iconLbl = label(iconBg, icon or string.upper(string.sub(text or name, 1, 1)), 13, C.mut, true)
 		iconLbl.Size, iconLbl.TextXAlignment = UDim2.fromScale(1, 1), Enum.TextXAlignment.Center
@@ -350,7 +344,7 @@ do
 		local bar = new("Frame", { Size = UDim2.fromOffset(3, 18), Position = UDim2.fromOffset(0, 10), BackgroundColor3 = C.acc2, BorderSizePixel = 0, Visible = false }, b)
 		corner(bar, 2)
 		local rec = { btn = b, text = tl, iconBg = iconBg, iconLbl = iconLbl, bar = bar, on = false }
-		b.MouseEnter:Connect(function() if not rec.on then tween(b, TI_FAST, { BackgroundTransparency = 0.92 }) end end)
+		b.MouseEnter:Connect(function() if not rec.on then tween(b, TI_FAST, { BackgroundTransparency = 0.95 }) end end)
 		b.MouseLeave:Connect(function() if not rec.on then tween(b, TI_FAST, { BackgroundTransparency = 1 }) end end)
 		b.MouseButton1Click:Connect(function() selectTab(name) end)
 		tabs[name] = rec
@@ -393,11 +387,8 @@ do
 		return h
 	end
 	card = function(parent, h, key)
-		local f = new("Frame", { Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = C.card, BackgroundTransparency = 0.15, BorderSizePixel = 0, LayoutOrder = nextOrder() }, parent)
-		corner(f, 13)
-		local st = stroke(f, C.line, 1, 0.25)
-		f.MouseEnter:Connect(function() tween(st, TI_FAST, { Color = C.acc, Transparency = 0.1 }) end)
-		f.MouseLeave:Connect(function() tween(st, TI_FAST, { Color = C.line, Transparency = 0.25 }) end)
+		local f = new("Frame", { Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.92, BorderSizePixel = 0, LayoutOrder = nextOrder() }, parent)
+		corner(f, 14)
 		register(parent, f, key)
 		return f
 	end
@@ -657,7 +648,7 @@ do
 
 	------------------------------------------------------------ свернуть / закрыть
 	local hidden, suspended = false, false
-	bubble = new("TextButton", { Size = UDim2.fromOffset(56, 56), Position = UDim2.new(0, 16, 0.5, -28), Text = CFG.bubbleText or "R", TextSize = 22, Font = Enum.Font.GothamBold,
+	bubble = new("TextButton", { Size = UDim2.fromOffset(56, 56), Position = UDim2.new(0, 16, 0.5, -28), Text = "H", TextSize = 22, Font = Enum.Font.GothamBold,
 		TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.acc, AutoButtonColor = false, Visible = false, ZIndex = 50 }, gui)
 	corner(bubble, 28)
 	stroke(bubble, Color3.new(1, 1, 1), 1.8, 0.55)
@@ -665,7 +656,7 @@ do
 	do
 		local bi = new("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "", ScaleType = Enum.ScaleType.Crop, ZIndex = 51 }, bubble)
 		corner(bi, 28)
-		applyAsset(bi, CFG.icon or "gameimages/logo.png", function() bubble.Text = "" bubble.BackgroundTransparency = 1 end)
+		applyAsset(bi, "gameimages/logo.png", function() bubble.Text = "" bubble.BackgroundTransparency = 1 end)
 	end
 	local function showWin()
 		root.Visible = true
@@ -673,12 +664,10 @@ do
 		animScale.Scale = 0.92
 		tween(win, TI, { GroupTransparency = ui.trans / 100 })
 		tween(animScale, TI_POP, { Scale = 1 })
-		tween(shadow, TI, { BackgroundTransparency = 0.72 })
 	end
 	local function hideWin(after)
 		tween(win, TI, { GroupTransparency = 1 })
 		tween(animScale, TI, { Scale = 0.92 })
-		tween(shadow, TI, { BackgroundTransparency = 1 })
 		task.delay(0.26, function() if after then after() end end)
 	end
 	setHidden = function(v)
