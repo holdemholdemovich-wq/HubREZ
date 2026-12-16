@@ -824,33 +824,22 @@ do
 		return not paused()
 	end
 	local function tp(cf)
-		local root = getRoot()
-		if not root then return false end
-		return (pcall(function()
+		local ch, hum, root = getChar()
+		if not ch or not hum or hum.Health <= 0 or not root then return false end
+		local ok = pcall(function()
 			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			ch:PivotTo(cf)
 			root.CFrame = cf
-		end))
+		end)
+		if not ok then return false end
+		-- Дать физике один кадр применить перемещение; не считать pcall подтверждением телепорта.
+		RunService.Heartbeat:Wait()
+		return root.Parent ~= nil and (root.Position - cf.Position).Magnitude < 12
 	end
 
-	-- «настоящий» шарик: его можно взять (есть касание, кнопка или клик) и он не висит на ёлке/в декоре
-	local SKIP_ANC = { "tree", "елк", "ёлк", "decor", "декор", "garland", "гирлянд", "ornament", "hang" }
-	local function interactive(obj)
-		if obj:FindFirstChildOfClass("TouchTransmitter") then return true end
-		if obj:FindFirstChildWhichIsA("ProximityPrompt", true) or obj:FindFirstChildWhichIsA("ClickDetector", true) then return true end
-		local p = obj.Parent
-		return p ~= nil and p ~= workspace and (p:FindFirstChildWhichIsA("ProximityPrompt") ~= nil or p:FindFirstChildWhichIsA("ClickDetector") ~= nil)
-	end
-	local function onTree(obj)
-		local a = obj.Parent
-		while a and a ~= workspace do
-			local n = string.lower(a.Name)
-			for _, w in ipairs(SKIP_ANC) do
-				if n:find(w, 1, true) then return true end
-			end
-			a = a.Parent
-		end
-		return false
-	end
+	-- Обрабатываем все BasePart с именем Ball: без фильтра по ёлке,
+	-- TouchTransmitter или наличию Prompt/ClickDetector.
 	local function isBall(obj)
 		if not obj:IsA("BasePart") then return false end
 		local name = string.lower(obj.Name)
@@ -860,7 +849,7 @@ do
 		end
 		local model = obj:FindFirstAncestorOfClass("Model")
 		if model and model:FindFirstChildOfClass("Humanoid") then return false end
-		return not onTree(obj) and interactive(obj)
+		return true
 	end
 	local function isActive(ball) return ball:IsDescendantOf(workspace) and ball.Transparency < 1 end
 	local function remember(pos)
@@ -924,7 +913,12 @@ do
 		for attempt = 1, ATTEMPTS do
 			if not running() then return false end
 			if attempt > 1 and wasTaken(ball, before) then return true, before end
-			if not tp(CFrame.new(before.pos + OFFSETS[attempt])) then return false end
+			if not tp(CFrame.new(before.pos + OFFSETS[attempt])) then
+				task.wait(0.15)
+				if not tp(CFrame.new(before.pos + OFFSETS[attempt])) then
+					continue
+				end
+			end
 			if waitLoaded() then
 				touch(ball)
 				task.wait(HOLD_TIME)
