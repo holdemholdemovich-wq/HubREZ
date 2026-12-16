@@ -803,7 +803,7 @@ do
 	local PATROL = true
 	local EXCLUDE = { "balloon" }
 	local OFFSETS = { Vector3.new(0, 3, 0), Vector3.new(0, 0, 0), Vector3.new(0, 1, 0) }
-	local done, bad, spots = {}, {}, {}
+	local done, bad, spots, fails = {}, {}, {}, {}
 
 	local function getRoot()
 		local _, hum, hrp = getChar()
@@ -832,6 +832,25 @@ do
 		end))
 	end
 
+	-- «настоящий» шарик: его можно взять (есть касание, кнопка или клик) и он не висит на ёлке/в декоре
+	local SKIP_ANC = { "tree", "елк", "ёлк", "decor", "декор", "garland", "гирлянд", "ornament", "hang" }
+	local function interactive(obj)
+		if obj:FindFirstChildOfClass("TouchTransmitter") then return true end
+		if obj:FindFirstChildWhichIsA("ProximityPrompt", true) or obj:FindFirstChildWhichIsA("ClickDetector", true) then return true end
+		local p = obj.Parent
+		return p ~= nil and p ~= workspace and (p:FindFirstChildWhichIsA("ProximityPrompt") ~= nil or p:FindFirstChildWhichIsA("ClickDetector") ~= nil)
+	end
+	local function onTree(obj)
+		local a = obj.Parent
+		while a and a ~= workspace do
+			local n = string.lower(a.Name)
+			for _, w in ipairs(SKIP_ANC) do
+				if n:find(w, 1, true) then return true end
+			end
+			a = a.Parent
+		end
+		return false
+	end
 	local function isBall(obj)
 		if not obj:IsA("BasePart") then return false end
 		local name = string.lower(obj.Name)
@@ -840,7 +859,8 @@ do
 			if name:find(word, 1, true) then return false end
 		end
 		local model = obj:FindFirstAncestorOfClass("Model")
-		return not (model and model:FindFirstChildOfClass("Humanoid"))
+		if model and model:FindFirstChildOfClass("Humanoid") then return false end
+		return not onTree(obj) and interactive(obj)
 	end
 	local function isActive(ball) return ball:IsDescendantOf(workspace) and ball.Transparency < 1 end
 	local function remember(pos)
@@ -932,14 +952,14 @@ do
 		end
 		if not running() then return end
 		local startCF = getRoot().CFrame
-		done, bad, spots = {}, {}, {}
+		done, bad, spots, fails = {}, {}, {}, {}
 		local collected, idleSince, lastPatrol, spot = 0, nil, 0, 0
 		farmCounter("Собрано: 0 / " .. target)
 		while running() and collected < target do
 			local ball = findBall()
 			if ball then
 				idleSince = nil
-				farmStatus("Сбор: " .. ball.Name)
+				farmStatus("Собирание шариков...")
 				local ok, before = collect(ball, running)
 				if ok then
 					collected += 1
@@ -948,7 +968,8 @@ do
 						done[ball] = { pos = ball.Position, hidden = not isActive(ball) }
 					end
 				elseif running() and getRoot() and isActive(ball) then
-					bad[ball] = os.clock() + BAD_RETRY
+					fails[ball] = (fails[ball] or 0) + 1
+					bad[ball] = fails[ball] >= 2 and math.huge or os.clock() + BAD_RETRY
 				end
 				task.wait(DELAY_BETWEEN)
 			else
@@ -968,7 +989,12 @@ do
 		while alive and not getRoot() do task.wait(0.5) end
 		tp(startCF)
 		waitLoaded()
-		farmStatus((collected >= target and "Готово: " or "Остановлено: ") .. collected .. " / " .. target)
+		if collected >= target then
+			farmStatus("Готово! Неси шарики Деду Морозу к ёлке")
+			notify("Неси их к Деду Морозу у ёлки", C.green, "Шарики собраны")
+		else
+			farmStatus("Остановлено: " .. collected .. " / " .. target)
+		end
 	end
 
 	startFarm = function()
